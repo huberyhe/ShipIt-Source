@@ -6,11 +6,18 @@ on:
   push:
     tags:
       - 'v*'
+    # 只在 main 上跑：此前是 '**'，任何开发分支的每次 push 都会拉起
+    # checks(ubuntu) + ui-audit(Windows 2×)，额度很快被烧光。功能分支靠 PR 触发。
     branches:
-      - '**'
+      - 'main'
   pull_request:
   # 手动触发（用于单独跑界面检查）
   workflow_dispatch:
+
+# 同一分支的新 push 取消旧 run：避免“连推 5 次 = 跑 5 轮”的白白消耗
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   # 快线：类型检查 + 单测 + 构建（不打包、不发版）
@@ -51,7 +58,8 @@ jobs:
   ui-audit:
     # 只在主分支 push / tag / 手动触发时跑：它要启动真实 Electron（有环境抖动风险），
     # 不适合阻断每个 PR；PR 走上面的 checks 快线。手动：Actions → Run workflow。
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v')
+    # 只有 main push / tag / 手动 才跑：Windows runner 按 2× 计费，不应该每次分支 push 都拉起
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: windows-latest
     steps:
       - name: Checkout code
@@ -97,13 +105,15 @@ jobs:
       contents: write
     strategy:
       matrix:
+        # 只构建 Windows：macOS runner 按 **10×** 计费（一次约 50 分钟额度），
+        # Linux 产物目前也没在发布。需要时把下面两项取消注释即可（一次性发版再开）。
         include:
           - os: windows-latest
             platform: win
-          - os: ubuntu-latest
-            platform: linux
-          - os: macos-latest
-            platform: mac
+          # - os: ubuntu-latest
+          #   platform: linux
+          # - os: macos-latest
+          #   platform: mac
 
     runs-on: ${{ matrix.os }}
 
