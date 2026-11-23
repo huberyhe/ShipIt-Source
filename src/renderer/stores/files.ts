@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { reduceSelection } from '../utils/selection'
+import { pathKey } from '../utils/reveal-path'
 import { ref } from 'vue'
 import { reportError } from '../utils/report-error'
 import { toastError } from '../utils/toast'
@@ -100,19 +101,23 @@ export const useFilesStore = defineStore('files', () => {
    * 已展开目录（按绝对路径）。
    * 刷新（F5）会用 refreshSeq 重建行节点；展开态不再存在子组件里，而是记在这里，
    * 节点重新挂载时自己恢复 —— 否则每次 F5 都把用户辛苦展开的目录收起来。
+   *
+   * 键统一过 `pathKey`（Windows 下大小写不敏感、分隔符统一）：同一个目录会以
+   * `D:/a/src`、`D:\a\src`、`d:\A\Src` 等不同写法进来（用户选的路径、日志里的相对路径、
+   * readdir 的真实名），用原始字符串当键会「展开了却看不见」。
    */
   const expandedDirs = ref<Set<string>>(new Set())
   /** 当前树根：换项目时必须清空展开态（旧路径对新项目无意义） */
   const treeRoot = ref('')
 
   function isDirExpanded(path: string): boolean {
-    return expandedDirs.value.has(path)
+    return expandedDirs.value.has(pathKey(path))
   }
 
   function setDirExpanded(path: string, value: boolean): void {
     const next = new Set(expandedDirs.value)
-    if (value) next.add(path)
-    else next.delete(path)
+    if (value) next.add(pathKey(path))
+    else next.delete(pathKey(path))
     expandedDirs.value = next
   }
 
@@ -131,16 +136,40 @@ export const useFilesStore = defineStore('files', () => {
    */
   const dirChildren = new Map<string, FileEntry[]>()
 
+  // 与 expandedDirs 同规矩：键过 `pathKey`，否则「定位」时预先拉好的子项会因大小写/分隔符差异落空
   function getDirChildren(path: string): FileEntry[] | undefined {
-    return dirChildren.get(path)
+    return dirChildren.get(pathKey(path))
   }
 
   function setDirChildren(path: string, children: FileEntry[]): void {
-    dirChildren.set(path, children)
+    dirChildren.set(pathKey(path), children)
   }
 
   function clearDirChildren(): void {
     dirChildren.clear()
+  }
+
+  /**
+   * 「在文件树里定位这个文件」的排队请求（上传日志的文件行点击后写入）。
+   *
+   * 为什么只排队、不在这里展开：展开与聚焦都要等文件树挂载后才有行节点，
+   * 而日志面板在三视图之外，点击发生时文件树可能还没挂载。
+   * 带 seq 而不是纯字符串：同一路径连点两次也要触发（值相同不会触发 watch）。
+   */
+  const pendingReveal = ref<{ path: string; seq: number } | null>(null)
+  let revealSeq = 0
+
+  function requestRevealInTree(path: string): void {
+    const target = String(path ?? '').trim()
+    if (!target) return
+    pendingReveal.value = { path: target, seq: ++revealSeq }
+  }
+
+  /** 取走一次待定位请求（取走即清空：消费方只处理一次） */
+  function takeRevealRequest(): { path: string; seq: number } | null {
+    const request = pendingReveal.value
+    pendingReveal.value = null
+    return request
   }
 
   /**
@@ -162,6 +191,8 @@ export const useFilesStore = defineStore('files', () => {
         treeRoot.value = rootPath
         clearExpandedDirs()
         clearDirChildren()
+        // 上个项目的定位请求对新项目无意义（会落到一棵不相干的树上）
+        pendingReveal.value = null
       }
       fileTree.value = tree
       treeUpdatedAt.value = new Date()
@@ -173,7 +204,7 @@ export const useFilesStore = defineStore('files', () => {
   async function expandDirectory(dirPath: string): Promise<FileEntry[]> {
     try {
       const children = await window.deployApi.expandDirectory(dirPath)
-      dirChildren.set(dirPath, children)
+      dirChildren.set(pathKey(dirPath), children)
       return children
     } catch (error) {
       // 读不出来 ≠ 空目录：静默返回 [] 会让用户以为目录真的没有文件。
@@ -223,6 +254,9 @@ export const useFilesStore = defineStore('files', () => {
     getDirChildren,
     setDirChildren,
     clearDirChildren,
+    pendingReveal,
+    requestRevealInTree,
+    takeRevealRequest,
     expandDirectory,
     toggleFileSelection,
     clearSelection

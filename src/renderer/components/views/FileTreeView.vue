@@ -18,6 +18,8 @@ import ServerTargetMenu from '../common/ServerTargetMenu.vue'
 import { useDeployHotkeys } from '../../composables/useDeployHotkeys'
 import { isEscapeKey, isSelectAllKey, parentRowOf, rowPaths, visibleRows } from '../../utils/tree-keyboard'
 import { isOnRow, leaveZoneBackward, tabIntoZoneControls } from '../../utils/focus-zone'
+import { toastError } from '../../utils/toast'
+import { parentDirsOf, pathKey } from '../../utils/reveal-path'
 import { shouldCollapseOnSpace } from '../../utils/selection'
 import { useServerMenu } from '../../composables/useServerMenu'
 import { useContentKeyFallback } from '../../composables/useContentKeyFallback'
@@ -258,7 +260,62 @@ async function refresh(): Promise<void> {
   } finally {
     isRefreshing.value = false
   }
+  // 刷新完毕后才消费「定位」请求：重建过的行节点（refreshSeq）会让先前的焦点/选中落空
+  await consumeRevealRequest()
 }
+
+/** 按路径找行：分隔符/大小写差异不影响命中（路径可能来自别的入口） */
+function findRowByPath(targetPath: string): HTMLElement | null {
+  const wanted = pathKey(targetPath)
+  if (!wanted) return null
+  const rows = zoneEl.value?.querySelectorAll<HTMLElement>('.ftn-row') ?? []
+  for (const row of Array.from(rows)) {
+    if (pathKey(row.dataset.path ?? '') === wanted) return row
+  }
+  return null
+}
+
+/**
+ * 定位到某个文件（上传日志的文件行点击后由 store 排队，本视图消费）。
+ *
+ * 为什么要逐级 `expandDirectory` 再置展开态：树的子项是懒加载的，父目录没拉过子项时
+ * 即使置了展开态也渲染不出这一行。顺序与行内展开一致（先拉子项、再置展开），
+ * 所以不会出现「展开了但空」，而且展开态存在 store 里，切视图/F5 后依然保持。
+ */
+async function revealPath(targetPath: string): Promise<void> {
+  const root = projectStore.projectPath
+  if (!root) return
+  for (const dir of parentDirsOf(root, targetPath)) {
+    await filesStore.expandDirectory(dir)
+    filesStore.setDirExpanded(dir, true)
+  }
+  await nextTick()
+  const row = findRowByPath(targetPath)
+  if (!row) {
+    // 点到被忽略的目录（dist / node_modules 等）或文件已被删除：说清原因，别让点击像没反应
+    toastError('文件树里没有这个文件（可能位于不展示的目录，或已被删除）')
+    return
+  }
+  row.scrollIntoView({ block: 'center' })
+  row.focus()
+  // 选中而不只是聚焦：程序聚焦不会亮 :focus-visible，蓝底才能让人一眼看出“跳到哪了”。
+  // 但**不覆盖用户已有的多选**：日志里瞥一眼某个文件，不应该让“已选 5 项准备上传”静默变 1 项。
+  const actual = row.dataset.path
+  if (actual && filesStore.deploySelection.length <= 1) filesStore.selectDeployPath(actual)
+}
+
+/** 消费一次待定位请求（取走即清空，重复调用不会重放） */
+async function consumeRevealRequest(): Promise<void> {
+  const request = filesStore.takeRevealRequest()
+  if (!request) return
+  await revealPath(request.path)
+}
+
+// 本视图已挂载时点击日志文件：不必等下一次刷新，立即定位
+watch(
+  () => filesStore.pendingReveal,
+  (request) => { if (request) void consumeRevealRequest() }
+)
 
 // F5 由 App.vue 统一处理并派发（铁律 5），只有当前挂载的视图响应
 function onRefreshView(): void {

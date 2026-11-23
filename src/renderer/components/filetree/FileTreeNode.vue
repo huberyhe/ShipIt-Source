@@ -80,6 +80,23 @@ const ctxMenu = ref<{ x: number; y: number; items: ContextMenuItem[] } | null>(n
 watch(() => props.expandAll, (v) => { if (v && props.entry.isDirectory && !expanded.value) loadAndExpand() })
 watch(() => props.collapseAll, () => { expanded.value = false })
 
+/**
+ * 展开态被**外部**置为 true 时（上传日志「定位」会逐级展开父目录），本节点要自己把子项接上。
+ *
+ * 挂载时 `children` 只是一个快照（那时缓存可能还是空的），而渲染条件是
+ * `expanded && children.length > 0` —— 不补拉就会出现「展开了但里面什么都没有」，
+ * 定位也就找不到目标行。缓存里有就直接用（首帧即展开，不闪）。
+ */
+watch(expanded, (open) => {
+  if (!open || !props.entry.isDirectory || children.value.length > 0) return
+  const cached = filesStore.getDirChildren(props.entry.path)
+  if (cached && cached.length > 0) {
+    children.value = cached
+    return
+  }
+  void loadChildren()
+})
+
 async function loadChildren(): Promise<boolean> {
   try {
     // 走 store 的封装：顺便把结果写进子项缓存，供下次挂载首帧使用
