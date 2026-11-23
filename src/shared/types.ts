@@ -61,6 +61,14 @@ export interface DeployTarget {
   postUploadStash?: PostUploadConfig | null
   /** @deprecated 旧字段（仅脚本文件）；读取时自动迁移到 postUpload */
   postUploadScript?: string
+  /**
+   * 上传**前**执行配置（在 ShipIt 所在机器上、以项目根为 cwd 执行）。
+   * 执行失败 → 本次上传任务直接退出，一个文件都不传。
+   * `null` = 用户显式选择“不执行”（区别于 undefined 未配置）。
+   */
+  preUpload?: PostUploadConfig | null
+  /** 「不执行」时仍保留的上一份配置（同 postUploadStash，永不执行） */
+  preUploadStash?: PostUploadConfig | null
   mappings: DirectoryMapping[]
 }
 
@@ -176,6 +184,8 @@ export interface TaskResultView {
     cancelled: boolean
   }
   details: DeployDetail[]
+  /** 上传前钩子结果（失败即未传任何文件） */
+  preUpload?: PostUploadScriptResult
   /** 上传后脚本结果（未配置时缺省） */
   postUpload?: PostUploadScriptResult
 }
@@ -287,6 +297,8 @@ export interface DeployResult {
   details: DeployDetail[]
   /** 上传后脚本结果（未配置时缺省） */
   postUpload?: PostUploadScriptResult
+  /** 上传前命令/脚本结果；失败时本次上传未传输任何文件 */
+  preUpload?: PostUploadScriptResult
 }
 
 /** Git 工作区单个变更文件 */
@@ -294,7 +306,8 @@ export interface DeployResult {
  * 上传日志条目：部署结果 + 来源标注（desktop / cli / mcp）。
  *
  * 跨进程类型（主进程按 DEPLOY_LOG_ENTRY 推给渲染层），因此定义在 shared（铁律 1）。
- * 仅存在于内存，不写磁盘（CON-6）。
+ * 由后端进程写入本机用户目录（CON-6 修订：仅后端可写、仅白名单字段、脚本原始输出永不入盘，
+ * 保留期 30 天可配、按项目隔离、提供按项目清空）。
  */
 export interface DeployLogEntry {
   taskId: string
@@ -309,10 +322,24 @@ export interface DeployLogEntry {
   cancelled?: boolean
   /** 上传后脚本结果（退出码用于区分脚本是否执行成功） */
   postUpload?: PostUploadScriptResult
+  /** 上传前命令/脚本结果；失败时 `details` 全为未上传，界面/历史需据此判为失败 */
+  preUpload?: PostUploadScriptResult
   origin: 'desktop' | 'cli' | 'mcp'
   projectRoot?: string
+  /**
+   * 项目键（`normalizeProjectKey(projectRoot)`）：持久化按它分文件/过滤。
+   * 落盘时一并写入 —— 将来归一化口径变了，历史不会被“重新分桶”。
+   */
+  projectKey?: string
   /** 来源地址（跨机器调用时标注） */
   remoteAddress?: string
+  /**
+   * 这是一次**未真正执行**的上传尝试（PLAN_STALE / NO_TARGET / 后端不可达 / 看门狗超时）。
+   * 与真实部署分开，避免污染“上传成功率”。
+   */
+  attempt?: boolean
+  /** 明细条数超上限时被丢弃的数量（计数用条目上的总数，不要从 details 反推） */
+  detailsDropped?: number
 }
 
 export interface GitChangeInfo {
@@ -402,6 +429,12 @@ export interface AppConfig {
   server?: ServerConfig
   /** 按项目记忆的界面状态（键为归一化后的项目路径） */
   projectViewState?: Record<string, ProjectViewState>
+  /**
+   * 上传日志保留天数（默认 30，`1..3650`）。
+   * 只允许手改 deploy-config.json（界面不提供该项设置），因此**不归 ConfigStore 所有**：
+   * 不进 OWNED_KEYS，任何 owned 写都不会碰它。
+   */
+  deployHistoryRetentionDays?: number
 }
 
 /** 绑定范围：仅本机回环 / 局域网 */

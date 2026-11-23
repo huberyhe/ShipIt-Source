@@ -27,6 +27,49 @@ const record = (over: Partial<UploadTaskRecord> = {}): UploadTaskRecord => ({
   ...over
 })
 
+describe('上传前钩子失败（P0：CLI/MCP 不得报成功）', () => {
+  it('succeeded=0 / failed=0 但 preUpload 失败 → PARTIAL，而不是成功信封', () => {
+    const env = verdictOf(
+      record({
+        result: {
+          taskId: 'x',
+          targetName: 'my_dev',
+          timestamp: 2,
+          totalFiles: 1,
+          succeeded: 0,
+          failed: 0,
+          skipped: 0,
+          duration: 9,
+          details: [{ relativePath: 'dist/a.js', remotePath: 'out/dist/a.js', status: 'cancelled' }],
+          preUpload: { kind: 'command', status: 'failed', exitCode: 3, stdout: '', stderr: '', durationMs: 5 }
+        }
+      })
+    )
+    expect(env.ok).toBe(false)
+    if (env.ok) throw new Error('不应是成功信封')
+    expect(env.error.code).toBe('PARTIAL')
+    expect(env.error.message).toContain('已中止上传')
+    // PARTIAL 对应退出码 2（与部分失败同档）
+    expect(exitCodeOf('PARTIAL')).toBe(2)
+  })
+
+  it('钩子成功不影响正常成功信封（且带上两段结果）', () => {
+    const env = verdictOf(
+      record({
+        result: {
+          ...record().result!,
+          preUpload: { kind: 'command', status: 'success', exitCode: 0, stdout: '', stderr: '', durationMs: 1 },
+          postUpload: { kind: 'script', status: 'success', exitCode: 0, stdout: '', stderr: '', durationMs: 1 }
+        }
+      })
+    )
+    expect(env.ok).toBe(true)
+    const view = env.data as { preUpload?: { status: string }; postUpload?: { status: string } }
+    expect(view.preUpload?.status).toBe('success')
+    expect(view.postUpload?.status).toBe('success')
+  })
+})
+
 describe('终态判定', () => {
   it('P3 回归 任务查询也应用终态判定：被取消但 state=succeeded 报 PARTIAL（INV-9）', () => {
     const record = {

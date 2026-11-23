@@ -31,9 +31,15 @@ function originTitle(log: DeployLogEntry): string {
 }
 import { computed, ref } from 'vue'
 import type { Component } from 'vue'
-import { ChevronDown, ChevronRight, Check, Minus, X, Trash } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Check, Minus, X, Trash, AlertTriangle } from 'lucide-vue-next'
+import type { DeployDetail } from '../../shared/types'
 import { useUiStore } from '../stores/ui'
 import { useDeployStore } from '../stores/deploy'
+import { useProjectStore } from '../stores/project'
+import { useFilesStore } from '../stores/files'
+import { fileRevealPath } from '../utils/reveal-path'
+import { hookSummary } from '../utils/log-summary'
+import { toastError } from '../utils/toast'
 import EmptyState from '../components/common/EmptyState.vue'
 import IconButton from '../components/common/IconButton.vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
@@ -44,11 +50,14 @@ import { shortenPath } from '../utils/path-display'
 const confirmClear = ref(false)
 function doClearLogs (): void {
   confirmClear.value = false
-  deployStore.clearLogs()
+  // 同时清磁盘（本项目的 30 天历史）：只清内存的话重启后又回来了
+  void deployStore.clearLogs()
 }
 
 const uiStore = useUiStore()
 const deployStore = useDeployStore()
+const projectStore = useProjectStore()
+const filesStore = useFilesStore()
 const hasLogs = computed(() => deployStore.deployLogs.length > 0)
 const expandedLogs = ref<Set<string>>(new Set())
 
@@ -73,10 +82,17 @@ const pathText = (path: string): string => shortenPath(path, { maxChars: LOG_PAT
  * - success：有文件传成功了；failed：有失败；skipped：一个没传成功、但也不是失败（全被跳过）
  * 此前只有「success / 非 success」两分，跳过被人为归入失败（红✗），读起来像出错了。
  */
-type LogEntryStatus = 'success' | 'failed' | 'skipped' | 'cancelled'
+type LogEntryStatus = 'success' | 'failed' | 'skipped' | 'cancelled' | 'warning'
 
 function entryStatus(log: DeployLogEntry): LogEntryStatus {
   if (log.cancelled) return 'cancelled'
+  // 上传成功但**上传后钩子失败**：文件是传上去了，但站点可能没生效 ——
+  // 这种条目不能画成纯绿✓（面板默认折叠，扫一眼全绿就切走）
+  if (log.postUpload?.status === 'failed' && log.failed === 0) return 'warning'
+  // 被拒的尝试（PLAN_STALE / 目标不存在 / 后端不可达）：文件数为 0，不单独判会显示成绿色“上传成功”
+  if (log.attempt) return 'failed'
+  // 上传前命令失败：一个文件都没传，failed/succeeded 都是 0 —— 不单独判也会显示成绿色的“上传成功”
+  if (log.preUpload?.status === 'failed') return 'failed'
   if (log.failed > 0) return 'failed'
   if (log.succeeded === 0 && log.skipped > 0) return 'skipped'
   return 'success'
@@ -86,6 +102,7 @@ function entryStatus(log: DeployLogEntry): LogEntryStatus {
 function entryClass(log: DeployLogEntry): string {
   const status = entryStatus(log)
   if (status === 'failed') return 'error'
+  if (status === 'warning') return 'warn'
   return status
 }
 
@@ -93,6 +110,7 @@ function entryIcon(log: DeployLogEntry): Component {
   const status = entryStatus(log)
   if (status === 'success') return Check
   if (status === 'skipped') return Minus
+  if (status === 'warning') return AlertTriangle
   return X
 }
 
@@ -105,8 +123,9 @@ function entryIcon(log: DeployLogEntry): Component {
  */
 function resultText(log: DeployLogEntry): string {
     if (log.cancelled) {
-      // 未上传数 = 因取消而没轮到的文件（与成功/失败分开统计）
-      const notUploaded = log.details.filter((d) => d.status === 'cancelled').length
+      // 未上传数 = 总数 − 已处理数：**不能**从 details 反推 ——
+      // 明细超过单条上限时会被截断（detailsDropped），数出来的会偏小。
+      const notUploaded = Math.max(0, log.totalFiles - log.succeeded - log.failed - log.skipped)
       const interrupted = log.details.filter((d) => d.status === 'interrupted').length
       const parts = [`已取消 · 完成 ${log.succeeded} 个`]
       if (interrupted > 0) parts.push(`中断 ${interrupted} 个`)
@@ -115,28 +134,47 @@ function resultText(log: DeployLogEntry): string {
       return parts.join('，')
     }
   const parts: string[] = []
+  // 被拒的尝试：明确说“没有执行”，而不是留一个空结果串
+  if (log.attempt) {
+    const reason = log.details.find((detail) => detail.error)?.error ?? ''
+    return reason ? `未执行上传：${truncateText(reason, 60)}` : '未执行上传'
+  }
+  // 上传前钩子失败 → 本次没传任何文件：用与汇总一致的括号格式，同时把“已中止”说清
+  if (log.preUpload?.status === 'failed') {
+    const failed = hookSummary(log)
+    return `已中止上传，${failed}`
+  }
   if (log.failed > 0) parts.push(`${log.succeeded} 个成功，${log.failed} 个失败`)
   else if (log.succeeded > 0) parts.push('上传成功')
   else if (log.skipped > 0) parts.push('未上传任何文件')
   if (log.skipped > 0) parts.push(`跳过 ${log.skipped} 个`)
-  if (log.postUpload) parts.push(scriptPhrase(log.postUpload))
+  // 钩子配置了才出现在汇总里；两段合成一个括号：`（上传前退出码->上传后退出码）`
+  const hooks = hookSummary(log)
+  if (hooks) parts.push(hooks)
   return parts.join('，')
 }
 
-/** 脚本/命令结果的简短说法（退出码只在「执行成功/失败」时出现） */
-function scriptPhrase(post: NonNullable<DeployLogEntry['postUpload']>): string {
-  const noun = post.kind === 'command' ? '命令' : '脚本'
-  if (post.status === 'skipped') return `${noun}已跳过`
-  if (post.status === 'success') return `${noun}已执行（${post.exitCode ?? 0}）`
-  return post.exitCode === null ? `${noun}执行失败` : `${noun}执行失败（${post.exitCode}）`
+
+/** 钩子结果行的图标：成功 ✓、跳过 −、失败 ✗（与文件行同一套语义） */
+function hookIcon(post: NonNullable<DeployLogEntry['postUpload']>): Component {
+  if (post.status === 'success') return Check
+  if (post.status === 'skipped') return Minus
+  return X
 }
 
-/** 上传后脚本：退出码是判据（success / failed / skipped） */
 function scriptText(post: NonNullable<DeployLogEntry['postUpload']>): string {
   const noun = post.kind === 'command' ? '命令' : '脚本'
   if (post.status === 'skipped') return `${noun} 跳过`
   if (post.exitCode === null) return `${noun} 无退出码`
   return `${noun} 退出码 ${post.exitCode}`
+}
+
+/** 上传前 + 上传后两个阶段的结果标题（只有配置过的那段才有内容） */
+function scriptTitleAll(log: DeployLogEntry): string {
+  const parts: string[] = []
+  if (log.preUpload) parts.push(`上传前：${scriptTitle(log.preUpload)}`)
+  if (log.postUpload) parts.push(`上传后：${scriptTitle(log.postUpload)}`)
+  return parts.join('\n')
 }
 
 function scriptTitle(post: NonNullable<DeployLogEntry['postUpload']>): string {
@@ -147,6 +185,40 @@ function scriptTitle(post: NonNullable<DeployLogEntry['postUpload']>): string {
   if (post.stderr) lines.push(`stderr：${post.stderr}`)
   if (post.stdout) lines.push(`stdout：${post.stdout}`)
   return lines.join('\n')
+}
+
+/**
+ * 文件行 → 文件树行路径；null 表示不能定位（属于其他项目 / 伪条目 / 没打开项目）。
+ *
+ * 判据全在 `fileRevealPath` 里（统一成与主进程 path.join 一致的形态），
+ * 这里只负责把日志条目的两个来源字段传进去。
+ */
+function revealPathOf(log: DeployLogEntry, detail: DeployDetail): string | null {
+  return fileRevealPath(projectStore.projectPath, {
+    projectRoot: log.projectRoot,
+    relativePath: detail.relativePath
+  })
+}
+
+/** 行标题：完整路径 + 能否定位的原因（列表里的路径是缩短过的） */
+function filePathTitle(log: DeployLogEntry, detail: DeployDetail): string {
+  if (revealPathOf(log, detail)) return `${detail.relativePath}\n点击在文件树中定位`
+  const reason = log.projectRoot ? '这条记录属于其他项目' : '没有打开项目'
+  return `${detail.relativePath}\n${reason}，无法定位`
+}
+
+/** 点击文件行：切到文件树并交给它展开父目录、选中该行（在那边才拿得到行节点） */
+function revealFile(log: DeployLogEntry, detail: DeployDetail): void {
+  const target = revealPathOf(log, detail)
+  if (!target) {
+    // 不用 disabled 属性：它在 Chromium 下不派发 click、也不弹 title，
+    // 用户只会看到“点不动也没解释”。用 aria-disabled + 点击提示把原因说清。
+    if (!projectStore.projectPath) toastError('没有打开项目，无法定位')
+    else toastError('这条记录属于其他项目，无法在文件树里定位')
+    return
+  }
+  filesStore.requestRevealInTree(target)
+  uiStore.switchView('filetree')
 }
 
 /** 错误文本不是路径：按字符保留开头（错误码/首因通常在前），不要按 / 分段 */
@@ -230,16 +302,26 @@ function onLogListKeydown(event: KeyboardEvent): void {
           <span class="log-time" :title="formatTime(log.timestamp)">{{ formatTime(log.timestamp) }}</span>
           <MetaChip appearance="outline" :tone="originTone(log.origin)" :title="originTitle(log)">{{ originLabel(log.origin) }}</MetaChip>
           <MetaChip v-if="projectLabel(log)" appearance="outline" :title="log.projectRoot ?? ''">{{ projectLabel(log) }}</MetaChip>
+          <!-- 上次会话留下的记录：与实时条目区分（不外加一列，挂在既有行尾不易溢出） -->
+          <MetaChip v-if="deployStore.isHistoryEntry(log.taskId)" appearance="outline" title="上次会话的记录（已保存到本地，保留 30 天）">历史</MetaChip>
           <span class="log-target">→ {{ log.targetName }}</span>
           <span
             class="log-result"
             :class="{ cancelled: log.cancelled }"
-            :title="log.postUpload ? scriptTitle(log.postUpload) : ''"
+            :title="scriptTitleAll(log)"
           >{{ resultText(log) }}</span>
           <span class="log-duration">{{ (log.duration / 1000).toFixed(1) }}s</span>
         </div>
 
         <div v-if="expandedLogs.has(log.taskId)" class="log-files">
+          <!-- 上传前/上传后钩子：两段结果都要看得见（成败、退出码、远端路径），
+               而不是只藏在悬停 title 里。 -->
+          <div v-if="log.preUpload" class="log-hook-row" :class="log.preUpload.status">
+            <component :is="hookIcon(log.preUpload)" :size="10" />
+            <MetaChip appearance="outline">上传前</MetaChip>
+            <span class="log-hook-text" :title="scriptTitle(log.preUpload)">{{ scriptText(log.preUpload) }}</span>
+            <MetaChip v-if="log.preUpload.remotePath" tone="blue" mono :title="log.preUpload.remotePath">{{ pathText(log.preUpload.remotePath) }}</MetaChip>
+          </div>
           <div v-for="d in log.details" :key="d.relativePath" class="log-file-row" :class="d.status">
           <component
             :is="d.status === 'success' ? Check : d.status === 'skipped' || d.status === 'cancelled' || d.status === 'interrupted' ? Minus : X"
@@ -248,10 +330,32 @@ function onLogListKeydown(event: KeyboardEvent): void {
           <MetaChip v-if="d.status === 'skipped'" appearance="outline">跳过</MetaChip>
           <MetaChip v-else-if="d.status === 'cancelled'" appearance="outline">未上传</MetaChip>
           <MetaChip v-else-if="d.status === 'interrupted'" appearance="outline">中断</MetaChip>
-            <span class="log-file-path" :title="d.relativePath">{{ pathText(d.relativePath) }}</span>
+            <!-- 文件名是「跳到文件树」的入口：本体是按钮（读屏有名字），视觉上仍是行内文本；
+                 不可定位时禁用（跨项目/伪条目），标题里说明原因。tabindex=-1 与行内快捷动作一致。 -->
+            <button
+              type="button"
+              class="log-file-path"
+              tabindex="-1"
+              :aria-disabled="!revealPathOf(log, d) ? 'true' : undefined"
+              :title="filePathTitle(log, d)"
+              :aria-label="revealPathOf(log, d) ? `在文件树中定位 ${d.relativePath}` : d.relativePath"
+              @click.stop="revealFile(log, d)"
+            >{{ pathText(d.relativePath) }}</button>
             <span class="log-file-arrow">→</span>
             <MetaChip tone="blue" mono :title="d.remotePath">{{ pathText(d.remotePath) }}</MetaChip>
             <span v-if="d.error" class="log-file-error" :title="d.error">{{ truncateText(d.error) }}</span>
+          </div>
+          <!-- 上传后钩子排在文件列表之后：明细顺序与实际时序一致（上传前 → 文件 → 上传后） -->
+          <div v-if="log.postUpload" class="log-hook-row" :class="log.postUpload.status">
+            <component :is="hookIcon(log.postUpload)" :size="10" />
+            <MetaChip appearance="outline">上传后</MetaChip>
+            <span class="log-hook-text" :title="scriptTitle(log.postUpload)">{{ scriptText(log.postUpload) }}</span>
+            <MetaChip v-if="log.postUpload.remotePath" tone="blue" mono :title="log.postUpload.remotePath">{{ pathText(log.postUpload.remotePath) }}</MetaChip>
+          </div>
+
+          <!-- 明细超上限时如实说明：否则用户会以为“只传了这些文件” -->
+          <div v-if="log.detailsDropped" class="log-file-note">
+            另有 {{ log.detailsDropped }} 个文件未逐条记录（超出单条日志上限，计数以上方汇总为准）
           </div>
         </div>
       </div>
@@ -267,7 +371,7 @@ function onLogListKeydown(event: KeyboardEvent): void {
       @confirm="doClearLogs"
       @cancel="confirmClear = false"
     >
-      {{ deployStore.deployLogs.length }} 条记录会被清除，且无法恢复。
+      本项目的 {{ deployStore.deployLogs.length }} 条记录会被清除（含已保存到本地的历史），且无法恢复。
     </ConfirmDialog>
   </div>
 </template>
@@ -300,11 +404,15 @@ function onLogListKeydown(event: KeyboardEvent): void {
 .success { color: var(--green); }
 .error { color: var(--red); }
 .cancelled { color: var(--yellow); }
+/* 上传成功但钩子失败：警告色（与取消同为黄，文案不同） */
+.warn { color: var(--yellow-text); }
 /* 跳过：中性色。用红字会把「没匹配目录映射」误报成「传失败了」 */
 .skipped { color: var(--fg2); }
 .log-time { color: var(--fg2); }
-.log-target { color: var(--blue); }
-.log-result { color: var(--fg); }
+.log-target { color: var(--blue); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 结果串是扫视的落点：失败用 --red-text（--red 在 --bg2 上只有 4.26:1，11px 不够） */
+.log-result { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-entry.error .log-result { color: var(--red-text); }
 .log-result.cancelled { color: var(--yellow); }
 /* 与清空按钮同理：只吃掉左侧剩余空间，贴在行尾（此前 margin:auto 导致居中） */
 .log-duration { color: var(--fg2); margin: 0 0 0 auto; font-variant-numeric: tabular-nums; }
@@ -312,13 +420,45 @@ function onLogListKeydown(event: KeyboardEvent): void {
 
 .log-files { padding: 4px 0 4px 24px; }
 .log-file-row { display: flex; align-items: center; gap: 4px; padding: 4px 0; font-size: 11px; }
+/* 钩子结果行：成功用绿、失败用 --red-text（11px 下 --red 对比度不够）、跳过中性 */
+.log-hook-row { display: flex; align-items: center; gap: 4px; padding: 4px 0; font-size: 11px; }
+.log-hook-row.success { color: var(--green); }
+.log-hook-row.failed { color: var(--red-text); }
+.log-hook-row.skipped { color: var(--fg2); }
+.log-hook-text { color: inherit; }
 .log-file-row.success { color: var(--fg2); }
-.log-file-row.failed { color: var(--red); }
+/* 11px 正文不能用 --red/--yellow：hover 底色（--bg2）上只有 ~4.3:1 */
+.log-file-row.failed { color: var(--red-text); }
 .log-file-row.skipped { color: var(--fg2); }
-.log-file-row.cancelled { color: var(--yellow); }
-.log-file-row.interrupted { color: var(--yellow); }
-.log-file-path { color: var(--fg); }
+.log-file-row.cancelled { color: var(--yellow-text); }
+.log-file-row.interrupted { color: var(--yellow-text); }
+/* 文件路径按钮：清掉 button 的默认外观，保持与相邻文字同一行同一字号 */
+.log-file-path {
+  /* 点击目标是整行高（垂直方向不靠文字行高）：DESIGN §8 要求点击区 ≥ 20×20，
+     而日志行只有 11px 字。横向短名靠 min-width 兜底，长路径本来就超 20。 */
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  min-height: 20px;
+  min-width: 20px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--fg);
+  font-size: 11px;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+/* 用 aria-disabled 而不是 :disabled（元素已不用 disabled），否则悬停会把“不可定位”渲染得比可点更像可点 */
+.log-file-path:hover:not([aria-disabled='true']) { color: var(--accent-text); text-decoration: underline; }
+/* 不可定位（跨项目/伪条目）保持普通文字观感，不给人“可点”的错觉 */
+/* 不可定位：保留可点线索（虚线），但降到次要色 —— 同时保留 title 说明原因（:disabled 在 Chromium 下不弹 tooltip） */
+.log-file-path[aria-disabled='true'] { color: var(--fg2); cursor: default; text-decoration: underline dotted var(--border2); }
+.log-file-path:not([aria-disabled='true']) { text-decoration: underline dotted var(--border2); text-underline-offset: 2px; }
 .log-file-arrow { color: var(--fg2); margin: 0 4px; }
 /* 不再用 max-width + text-overflow 二次截断：省略只在 pathText 里做一次 */
-.log-file-error { color: var(--red); margin: 4px; }
+.log-file-error { color: var(--red-text); margin: 4px; }
+/* 截断说明：中性色，不抢错误/成功的语义色 */
+.log-file-note { padding: 4px 0; font-size: 11px; color: var(--fg2); }
 </style>

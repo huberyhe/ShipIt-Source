@@ -117,6 +117,8 @@ export const useDeployStore = defineStore('deploy', () => {
   const targets = ref<DeployTarget[]>([])
   const currentTargetId = ref<string>('')
   const deployLogs = ref<DeployLogEntry[]>([])
+  /** 来自磁盘（上次会话）的条目 taskId：只用于界面标记，不落盘 */
+  const historyIds = ref<Set<string>>(new Set())
   const isUploading = ref(false)
   const uploadProgress = ref<{ current: number; total: number; file: string; bytes?: { done: number; total: number } }>({ current: 0, total: 0, file: '' })
   /**
@@ -366,8 +368,50 @@ let confirmBatchSeq = 0
   /**
    * 清空上传日志
    */
-  function clearLogs() {
+  /**
+   * 清空日志：内存 + **磁盘**（本项目的历史文件）。
+   * 只清内存会让重启后又回来了，用户会以为“清空没生效”。
+   */
+  async function clearLogs(): Promise<void> {
     deployLogs.value = []
+    historyIds.value = new Set()
+    const project = projectStore.projectPath
+    if (!project) return
+    try {
+      await window.deployApi.clearDeployHistory(project)
+    } catch (error) {
+      // 磁盘没清掉必须可见：否则用户重启后会看到“已清空”的日志又出现
+      reportError('清空上传日志失败（磁盘记录可能仍在）', error)
+    }
+  }
+
+  /**
+   * 载入某项目的历史（重启后仍可见）。
+   *
+   * **替换**而不是合并：同一个窗口里切项目（A → B）时，合并会把 A 的条目
+   * 留在面板上——而日志是按项目隔离的（需求 2）。
+   */
+  async function loadHistory(projectPath: string): Promise<void> {
+    const project = String(projectPath ?? '').trim()
+    if (!project) {
+      deployLogs.value = []
+      historyIds.value = new Set()
+      return
+    }
+    try {
+      const entries = (await window.deployApi.getDeployHistory(project, MAX_DEPLOY_LOGS)) as DeployLogEntry[]
+      const list = Array.isArray(entries) ? entries.filter((entry) => !!entry?.taskId) : []
+      deployLogs.value = list.slice(0, MAX_DEPLOY_LOGS)
+      historyIds.value = new Set(list.map((entry) => entry.taskId))
+    } catch (error) {
+      // 读不到历史不阻断项目打开：面板就是空的，但不能静默（排障靠这条线索）
+      reportError('读取上传日志历史失败', error)
+    }
+  }
+
+  /** 该条目是否来自上次会话（面板用“历史”标记区分实时与历史） */
+  function isHistoryEntry(taskId: string): boolean {
+    return historyIds.value.has(taskId)
   }
 
   /**
@@ -382,6 +426,12 @@ let confirmBatchSeq = 0
       if (entry.details.length > deployLogs.value[idx].details.length) {
         deployLogs.value[idx] = entry
       }
+      // 实时条目已经到齐：不再标为“历史”
+      if (historyIds.value.has(entry.taskId)) {
+        const next = new Set(historyIds.value)
+        next.delete(entry.taskId)
+        historyIds.value = next
+      }
       return
     }
     deployLogs.value.unshift(entry)
@@ -393,7 +443,7 @@ let confirmBatchSeq = 0
     pushLog(entry)
   }
 
-  /** 订阅主进程推送（仅内存，不持久化；卸载由应用生命周期决定） */
+  /** 订阅主进程推送（实时条目；历史由 loadHistory 从后端按项目载入） */
   function listenServerDeployLogs() {
     window.deployApi.onDeployLogEntry((entry) => appendLogEntry(entry))
   }
@@ -517,6 +567,14 @@ let confirmBatchSeq = 0
         ).length
         const tail = interrupted > 0 ? `，${interrupted} 个中断` : '（已上传的文件不会回滚）'
         toastError(`上传已取消 · 已完成 ${result.succeeded} 个${tail}`)
+      } else if (result.postUpload?.status === 'failed') {
+        // 文件已传完，但上传后钩子没跑成功：站点可能没生效 —— 不能用绿色成功提示
+        const code = result.postUpload.exitCode === null ? '无退出码' : `退出码 ${result.postUpload.exitCode}`
+        toastError(`已上传 ${result.succeeded} 个文件，但上传后命令执行失败（${code}）→ ${target.name}`)
+      } else if (result.preUpload?.status === 'failed') {
+        // 上传前钩子失败 = 一个文件都没传：绝不能用绿色成功提示（INV-9）
+        const code = result.preUpload.exitCode === null ? '无退出码' : `退出码 ${result.preUpload.exitCode}`
+        toastError(`上传前命令执行失败（${code}），已中止上传 → ${target.name}`)
       } else if (result.failed > 0) {
         // 含失败文件不得用绿色成功提示上报（INV-9：失败不能伪装成成功）
         toastError(`${result.succeeded} 个成功，${result.failed} 个失败 → ${target.name}`)
@@ -598,6 +656,9 @@ let confirmBatchSeq = 0
     cancelDeploy,
     cancelUpload,
     clearLogs,
+    historyIds,
+    loadHistory,
+    isHistoryEntry,
     appendLogEntry,
     listenServerDeployLogs,
     executeDeploy

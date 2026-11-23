@@ -150,7 +150,7 @@ onMounted(async () => {
     }
   })
 
-  // CLI / MCP 触发的上传结果推送给界面日志（标注来源；仅内存，不持久化）
+  // CLI / MCP 触发的上传结果推送给界面日志（标注来源；持久化由后端按项目落盘，改项目时会重新载入）
   deployStore.listenServerDeployLogs()
   // 上传进度只注册一次（此前每次上传都注册，长会话监听器持续累积）
   deployStore.listenDeployProgress()
@@ -288,6 +288,8 @@ async function loadProjectData(path: string) {
   try {
     await Promise.all([
       filesStore.loadFileTree(path),
+      // 上传日志按项目隔离：切项目时**替换**为该项目的历史（重启后仍可见）
+      deployStore.loadHistory(path),
       gitStore.loadGitStatus(path).then(() => {
         uiStore.gitAvailable = gitStore.hasGit
         if (!gitStore.hasGit && (uiStore.activeView === 'gitchanges' || uiStore.activeView === 'gitlog')) uiStore.switchView('filetree')

@@ -992,6 +992,9 @@ function registerIpcHandlers() {
       details: result.details,
       cancelled: result.cancelled === true,
       ...(result.postUpload ? { postUpload: result.postUpload } : {}),
+      // 上传前钩子结果必须带回去：失败时 succeeded/failed 都是 0，
+      // 少了它界面会把“已中止上传”判成上传成功（绿色 ✓）
+      ...(result.preUpload ? { preUpload: result.preUpload } : {}),
       origin: 'desktop',
       ...(projectRoot ? { projectRoot } : {})
     })
@@ -1002,6 +1005,14 @@ function registerIpcHandlers() {
   ipcMain.handle(IpcChannels.DEPLOY_CANCEL, async (_event) => {
     await ipcAdapter.deployCancel(_event.sender.id)
   })
+
+  // 上传历史：实体在后端（按项目分文件持久化），这里只做门面转发
+  ipcMain.handle(IpcChannels.DEPLOY_HISTORY_LOAD, async (_e, projectPath: string, limit?: number) =>
+    ipcAdapter.historyList(String(projectPath ?? ''), limit)
+  )
+  ipcMain.handle(IpcChannels.DEPLOY_HISTORY_CLEAR, async (_e, projectPath: string) =>
+    ipcAdapter.historyClear(String(projectPath ?? ''))
+  )
 
   // ========== 配置管理 ==========
   ipcMain.handle(IpcChannels.CONFIG_LOAD, async () => {
@@ -1278,21 +1289,34 @@ app.whenReady().then(async () => {
           duration?: number
           details?: unknown[]
           postUpload?: unknown
+          preUpload?: unknown
         }
       }
       if (!record?.taskId) return
+      /**
+       * 失败优先于 result：看门狗超时 / 建连抛错时 record.result 不存在，
+       * 此前直接填 0 会让界面上显示“上传成功”（绿 ✓ + 空结果），与磁盘上的历史不一致。
+       * 与后端 deploy-log.ts 的 entryFromRecord 同一语义（宽口径：两边只能改一起改）。
+       */
+      const settledError = (record as { error?: { message?: string } }).error?.message
+      const unfinished = !record.result && !!settledError
+      const total = record.result?.totalFiles ?? record.totalFiles ?? 0
       broadcast(IpcChannels.DEPLOY_LOG_ENTRY, {
         taskId: record.taskId,
         targetName: record.target,
         timestamp: record.finishedAt ?? Date.now(),
-        totalFiles: record.result?.totalFiles ?? record.totalFiles,
+        totalFiles: total,
         succeeded: record.result?.succeeded ?? 0,
-        failed: record.result?.failed ?? 0,
+        failed: record.result?.failed ?? (unfinished ? Math.max(total, 1) : 0),
         skipped: record.result?.skipped ?? 0,
         duration: record.result?.duration ?? 0,
-        details: record.result?.details ?? [],
+        details: record.result?.details ?? (unfinished
+          ? [{ relativePath: '（任务未完成）', remotePath: '', status: 'failed', error: settledError }]
+          : []),
+        ...(unfinished ? { attempt: true } : {}),
         cancelled: record.cancelled ?? false,
         ...(record.result?.postUpload ? { postUpload: record.result.postUpload } : {}),
+        ...(record.result?.preUpload ? { preUpload: record.result.preUpload } : {}),
         origin: record.origin ?? 'cli',
         projectRoot: record.projectRoot,
         ...(record.remoteAddress ? { remoteAddress: record.remoteAddress } : {})

@@ -14,6 +14,8 @@ import type { EventHub } from './events'
 import { applySecrets, cloneSecrets, resolveDraftConnection, toTargetView } from './target-secrets'
 import { toSlashes } from '../shared/paths'
 import { deployTargetSignature } from '../shared/deploy-signature'
+import { attemptEntry, entryFromResult } from './deploy-log'
+import { DEFAULT_LIST_LIMIT } from './deploy-history'
 
 type Body = Record<string, any>
 
@@ -22,6 +24,10 @@ export function buildAdminHandlers (rt: Runtime, events: EventHub): Record<strin
   const body = (ctx: RequestContext): Body => (ctx.body && typeof ctx.body === 'object' ? ctx.body as Body : {})
   const str = (ctx: RequestContext, key: string): string => String(ctx.query.get(key) ?? body(ctx)[key] ?? '')
   const notifyConfig = () => rt.notify('config.changed', null)
+  /** 历史写入失败只留痕（不能把一次写盘失败报成上传失败） */
+  const reportHistoryError = (error: unknown): void => {
+    process.stderr.write(`[shipit] 上传日志写入失败：${error instanceof Error ? error.message : String(error)}\n`)
+  }
 
   return {
     // ---- 配置与目标 ----
@@ -216,17 +222,33 @@ export function buildAdminHandlers (rt: Runtime, events: EventHub): Record<strin
       const b = body(ctx)
       const { windowId, files, targetName, expectFiles, targetSignature } = b
       const projectRoot = typeof b.projectRoot === 'string' ? b.projectRoot : ''
-      if (rt.isDraining()) return errEnvelope('BACKEND_UNAVAILABLE', '后端正在退出，拒绝新任务')
+      /**
+       * 被拒的**尝试**也要进历史（产品决策）：用户点完上传、弹窗消失却什么都没记下，
+       * 只能靠重启前的内存 —— 这正是当初加伪条目要解决的问题。
+       */
+      const recordAttempt = (message: string): void => {
+        const entry = attemptEntry({ projectRoot, targetName: String(targetName ?? ''), message })
+        if (entry) void rt.history.append(entry).catch(reportHistoryError)
+      }
+      if (rt.isDraining()) {
+        recordAttempt('后端正在退出，已拒绝新任务')
+        return errEnvelope('BACKEND_UNAVAILABLE', '后端正在退出，拒绝新任务')
+      }
       // 策略 D′：项目根必填。此前这个字段被直接丢弃，客户端给的 localPath/remotePath 原样执行。
       if (!projectRoot) {
+        // 没有项目根就没法分辨该记到哪个项目：只留痕，不入库
         return errEnvelope('USAGE', '缺少项目根：上传必须显式指定项目（不接受跟随窗口焦点）')
       }
       const target = await rt.targetByName(targetName).catch(() => null)
-      if (!target) return errEnvelope('NO_TARGET', `目标不存在：${targetName ?? '(未命名)'}`)
+      if (!target) {
+        recordAttempt(`目标不存在：${targetName ?? '(未命名)'}`)
+        return errEnvelope('NO_TARGET', `目标不存在：${targetName ?? '(未命名)'}`)
+      }
 
       // 1) 确认之后目标配置被改过 → 拒绝。
       // 否则"弹窗里的路径"与"实际连的机器/映射"可以不是同一套（另一个窗口保存了新主机）。
       if (typeof targetSignature === 'string' && targetSignature && targetSignature !== deployTargetSignature(target)) {
+        recordAttempt('目标配置在确认后已被修改（主机/端口/账号/映射/上传后脚本）')
         return errEnvelope(
           'PLAN_STALE',
           '目标配置在确认后已被修改（主机/端口/账号/映射/上传后脚本）',
@@ -236,12 +258,16 @@ export function buildAdminHandlers (rt: Runtime, events: EventHub): Record<strin
 
       // 2) 服务端重算任务：客户端只能指定"选哪些路径"，不能指定 localPath / remotePath。
       // 这一步同时负责“链接不跟随 + 真实路径在项目内 + 映射匹配”，与 /plan 完全同一套。
-      const tasks = await rt.deployService.buildUploadTasks(
+      // 用 buildUploadPlan（而不是 buildUploadTasks）：同一次遍历里顺带拿到**跳过项**，
+      // 与预览完全同一套判定。只取 tasks 的话，日志里永远看不到“哪些文件没匹配上映射”。
+      const plan = await rt.deployService.buildUploadPlan(
         Array.isArray(files) ? files.map(String) : [],
         projectRoot,
         target
       )
+      const tasks = plan.tasks
       if (tasks.length === 0) {
+        recordAttempt('没有可上传的文件（请检查选择与目录映射）')
         return errEnvelope('EMPTY_SELECTION', '没有可上传的文件', '请重新选择文件，或检查目标的目录映射')
       }
 
@@ -251,6 +277,7 @@ export function buildAdminHandlers (rt: Runtime, events: EventHub): Record<strin
         const want = [...new Set(expectFiles.map((path) => toSlashes(String(path))))].sort()
         const drift = want.length !== actual.length || want.some((path, index) => path !== actual[index])
         if (drift) {
+          recordAttempt(`计划已过期：确认时 ${want.length} 个，现在 ${actual.length} 个`)
           return errEnvelope(
             'PLAN_STALE',
             `计划已过期：当前将上传的文件集合与确认时不一致（确认时 ${want.length} 个，现在 ${actual.length} 个）`,
@@ -267,11 +294,47 @@ export function buildAdminHandlers (rt: Runtime, events: EventHub): Record<strin
         'desktop',
         {
           windowId,
+          // 上传前命令以项目根为 cwd（否则会在后端进程的启动目录里跑构建）
+          projectRoot,
           // 排队时告知界面“前面还有几个”：否则会先弹一个不动的进度卡
           onQueued: (ahead) => rt.notify('deploy.queued', { windowId, ahead })
         }
       )
+      // 落盘与广播用同一份组装（含 skipped 明细）—— 否则历史里会丢“哪些被跳过”
+      const entry = entryFromResult({
+        result,
+        origin: 'desktop',
+        projectRoot,
+        skippedDetails: plan.skipped.map((skip) => ({
+          relativePath: skip.relativePath,
+          remotePath: '',
+          status: 'skipped' as const
+        }))
+      })
+      void rt.history.append(entry).catch(reportHistoryError)
       return ok(result)
+    },
+
+    // ---- 上传日志历史 ----
+    historyList: async (ctx) => {
+      // project **必填**：允许“不传=全部”就等于把隔离做成一条 UI 约定，
+      // 一次空路径就会让面板展示别的项目的日志。
+      const project = str(ctx, 'project')
+      if (!project) return errEnvelope('USAGE', '缺少项目：历史日志只能按项目读取')
+      await rt.refreshHistoryRetention()
+      const rawLimit = Number(str(ctx, 'limit') || DEFAULT_LIST_LIMIT)
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : DEFAULT_LIST_LIMIT
+      return ok(await rt.history.list(project, limit))
+    },
+
+    historyClear: async (ctx) => {
+      // 同样必填：'清空全部项目'是跨项目的破坏性操作，产品明确不提供
+      const project = str(ctx, 'project')
+      if (!project) return errEnvelope('USAGE', '缺少项目：只能清空指定项目的历史')
+      const removed = await rt.history.clear(project)
+      // 多窗口一致：让所有窗口重新拉一次（已删的条目不能还挂在面板上）
+      rt.notify('history.changed', { project })
+      return ok({ removed })
     },
 
     deployCancel: async (ctx) => {

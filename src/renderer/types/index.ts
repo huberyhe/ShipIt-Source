@@ -91,6 +91,10 @@ export interface DeployApi {
   /** files = 选中的源路径；服务端重算任务并与 expectFiles 比对（不再由界面指定 localPath/remotePath） */
   deployFiles: (files: string[], target: any, projectRoot: string, expectFiles?: string[]) => Promise<any>
   cancelDeploy: () => Promise<void>
+  /** 上传历史（已持久化，按项目隔离）：新的在前 */
+  getDeployHistory: (projectPath: string, limit?: number) => Promise<DeployLogEntry[]>
+  /** 清空某项目的上传历史（内存 + 磁盘），返回删除的条数 */
+  clearDeployHistory: (projectPath: string) => Promise<{ removed: number }>
   /** 仅桌面窗口自己的上传会话（队列任务不推逐文件进度） */
   onDeployProgress: (callback: (data: { current: number; total: number; file: string; bytes?: { done: number; total: number } }) => void) => void
   /** 本次上传在排队：前面还有 ahead 个会话 */

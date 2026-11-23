@@ -90,7 +90,11 @@ export interface DeployQueue {
 
 export interface QueueOptions {
   waitTimeoutMs?: number
-  /** 任务结束回调（用于界面日志同步标注来源与结果；不持久化，CON-6） */
+  /**
+   * 任务结束回调：广播结果，并由 runtime 按项目落盘（队列自身不碰磁盘）。
+   * 调用方视为同步 —— 异步写盘必须在回调内部自行 catch。
+   */
+  onTaskSettled?: (record: UploadTaskRecord) => void
   /**
    * 回调（onTaskSettled / onTaskChanged / pump）抛错时的上报口。
    *
@@ -98,7 +102,6 @@ export interface QueueOptions {
    * 队列必须吞掉它并留诊断，否则会击穿 pump（未捕获拒绝 + 剩余任务静默滞留 + 快照谎报 idle）。
    */
   onCallbackError?: (where: string, error: unknown) => void
-  onTaskSettled?: (record: UploadTaskRecord) => void
   /** 任务状态变化回调（提交 / 开始 / 结束各一次；用于状态栏即时反映队列，避免轮询） */
   onTaskChanged?: (record: UploadTaskRecord) => void
   /** 便于测试注入确定性 taskId 与时钟 */

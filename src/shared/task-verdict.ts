@@ -25,7 +25,10 @@ export function toTaskResultView(record: UploadTaskRecord): TaskResultView {
       cancelled: record.cancelled ?? result?.cancelled ?? false
     },
     // 明细路径由队列在写入时就已归一为正斜杠（与 plan 口径一致）
-    details: result?.details ?? []
+    details: result?.details ?? [],
+    // 钩子结果要进 view：否则 CLI/MCP 看不到“上传前失败导致一个文件没传”
+    ...(result?.preUpload ? { preUpload: result.preUpload } : {}),
+    ...(result?.postUpload ? { postUpload: result.postUpload } : {})
   }
 }
 
@@ -46,6 +49,17 @@ export function isTerminal(record: UploadTaskRecord): boolean {
  */
 export function verdictOf(record: UploadTaskRecord): Envelope {
   const view = toTaskResultView(record)
+  // 上传前钩子失败 = 一个文件都没传：必须报失败（succeeded 0/failed 0 不能落成成功信封）
+  const preUploadFailed = view.preUpload?.status === 'failed'
+  if (preUploadFailed) {
+    const code = view.preUpload?.exitCode === null ? '无退出码' : `退出码 ${view.preUpload?.exitCode}`
+    return errEnvelope(
+      'PARTIAL',
+      `上传前命令/脚本执行失败（${code}），已中止上传，未传输任何文件`,
+      '修正上传前钩子后重新执行；无文件被写入远端',
+      view
+    )
+  }
   if (record.state === 'failed' && view.summary.failed > 0) {
     return errEnvelope(
       'PARTIAL',

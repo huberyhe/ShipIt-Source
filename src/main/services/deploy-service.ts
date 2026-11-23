@@ -72,6 +72,7 @@ import type {
 import { toSlashes } from '../../shared/paths'
 import { UPLOAD_SKIP_DIRS } from './ignore-dirs'
 import { postUploadOf, runPostUploadScript } from './post-upload-script'
+import { preUploadOf, runPreUploadScript } from './pre-upload-script'
 import { isUnderPath, samePath } from './project-context'
 
 export type { DeployTarget, DirectoryMapping, UploadTask, DeployResult, DeployDetail, PlanSkip, UploadPreview }
@@ -162,6 +163,8 @@ export interface DeployOptions {
    * 界面用它显示“排队中”，而不是先弹一个不动的进度卡（用户会误以为在传）。
    */
   onQueued?: (ahead: number) => void
+  /** 项目根：上传前命令以它为 cwd */
+  projectRoot?: string
 }
 
 export class DeployService {
@@ -560,6 +563,34 @@ export class DeployService {
           await Promise.race([connecting, abortPromise])
         } catch (error) {
           if (!session.aborted) throw error
+        }
+      }
+
+      // 上传前命令/脚本：建连之后、第一个文件之前跑。
+      // 失败 → 整个任务退出，一个文件都不传（产品要求）；取消 → 直接收尾。
+      if (preUploadOf(target)) {
+        // 进度先报一次“正在执行上传前命令”：否则构建跑几分钟，进度卡一直显示 0%，
+        // 看起来就是“卡死了”（用户无从知道它在干什么）。
+        onProgress?.(0, tasks.length, '执行上传前命令/脚本…')
+        const preUpload = await runPreUploadScript({
+          target,
+          // 与上传后脚本共用同一个连接：上传前就在目标机上执行（不是本机）
+          sftpClient: target.protocol === 'sftp' ? sftpClient : null,
+          isLocal,
+          projectRoot: options.projectRoot ?? process.cwd(),
+          // 取消/看门狗超时要能把钩子打断，不能干等 60 秒
+          signal: session.controller.signal
+        })
+        result.preUpload = preUpload
+        if (preUpload.status === 'failed') {
+          // 时长得算上：早退会跳过后面的 result.duration 赋值，界面上就成了 0.0s
+          result.duration = Date.now() - startTime
+          if (session.aborted) result.cancelled = true
+          // 明细全部标“未上传”：它们真的没跑（不能记成 failed/succeeded）
+          for (const task of tasks) {
+            result.details.push({ relativePath: task.relativePath, remotePath: task.remotePath, status: 'cancelled' })
+          }
+          return result
         }
       }
 

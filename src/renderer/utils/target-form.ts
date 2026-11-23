@@ -6,7 +6,7 @@
  * 现在统一返回 `{ key, label }`，key 负责状态、label 只负责展示。
  */
 
-export type MissingFieldKey = 'name' | 'host' | 'username' | 'postUpload'
+export type MissingFieldKey = 'name' | 'host' | 'username' | 'postUpload' | 'preUpload'
 
 export interface MissingField {
   key: MissingFieldKey
@@ -23,6 +23,9 @@ export interface TargetFormInput {
   postUploadKind: 'none' | 'script' | 'command'
   postUploadScript: string
   postUploadCommand: string
+  preUploadKind: 'none' | 'script' | 'command'
+  preUploadScript: string
+  preUploadCommand: string
 }
 
 export type InvalidMap = Record<MissingFieldKey, boolean>
@@ -45,12 +48,19 @@ export function missingFields(form: TargetFormInput): MissingField[] {
   if (form.postUploadKind === 'command' && !form.postUploadCommand.trim()) {
     missing.push({ key: 'postUpload', label: '命令' })
   }
+  // 上传前钩子：选了方式就必须填内容（否则会在保存时静默降级成“不执行”）
+  if (form.preUploadKind === 'script' && !form.preUploadScript.trim()) {
+    missing.push({ key: 'preUpload', label: '上传前脚本文件' })
+  }
+  if (form.preUploadKind === 'command' && !form.preUploadCommand.trim()) {
+    missing.push({ key: 'preUpload', label: '上传前命令' })
+  }
   return missing
 }
 
 /** 缺项 → 字段红框状态（按 key 映射，与文案解耦） */
 export function invalidFrom(missing: MissingField[]): InvalidMap {
-  const invalid: InvalidMap = { name: false, host: false, username: false, postUpload: false }
+  const invalid: InvalidMap = { name: false, host: false, username: false, postUpload: false, preUpload: false }
   for (const field of missing) invalid[field.key] = true
   return invalid
 }
@@ -124,6 +134,19 @@ export function postUploadFields(
     postUploadStash: null,
     postUploadScript: ''
   }
+}
+
+/**
+ * 表单 → 上传前执行字段（`preUpload`）。
+ *
+ * 为什么必须收成函数：保存（saveTarget）与测试连接（buildTestTarget）两处
+ * 曾经各写一份构造逻辑，任何一边改了字段就会“测试通过、保存却写错”。
+ * 与 `postUploadFields` 同形：不选/空值 → `null`（显式“不执行”）。
+ */
+export function preUploadFields(form: TargetFormInput): { preUpload: PostUploadValue | null } {
+  if (form.preUploadKind === 'none') return { preUpload: null }
+  const value = (form.preUploadKind === 'script' ? form.preUploadScript : form.preUploadCommand).trim()
+  return { preUpload: value ? { kind: form.preUploadKind, value } : null }
 }
 
 export interface FooterHint {

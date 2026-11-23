@@ -2,7 +2,7 @@
 import { toastError, toastSuccess } from '../../utils/toast'
 import { computed, ref, watch, onMounted } from 'vue'
 import { reportError } from '../../utils/report-error'
-import { copyNameOf, duplicateNameOf, invalidFrom, missingFields, postUploadFields, testResultHint, validationMessage } from '../../utils/target-form'
+import { copyNameOf, duplicateNameOf, invalidFrom, missingFields, postUploadFields, preUploadFields, testResultHint, validationMessage } from '../../utils/target-form'
 import { Plus, Trash2, Radio, X, Copy, Pencil, ArrowUp, ArrowDown } from 'lucide-vue-next'
 import { useDeployStore } from '../../stores/deploy'
 import type { DeployTarget } from '../../../shared/types'
@@ -45,7 +45,12 @@ const editingForm = ref({
   /** 上传后执行：不执行 / 脚本文件 / 命令（三选一，互斥） */
   postUploadKind: 'none' as 'none' | 'script' | 'command',
   postUploadScript: '',
-  postUploadCommand: ''
+  postUploadCommand: '',
+  /** 上传前执行：在目标机上跑（与上传后同一套），失败则整个上传退出 */
+  preUploadKind: 'none' as 'none' | 'script' | 'command',
+  // 与上传后一致：脚本/命令各自一个字段（共用一个会在切模式时把脚本路径带进命令框）
+  preUploadScript: '',
+  preUploadCommand: ''
 })
 const editingMappings = ref<any[]>([]) // 编辑中的映射列表
 
@@ -175,7 +180,8 @@ function startAdd() {
   editingForm.value = {
     name: '', protocol: 'sftp', host: '', port: 22,
     username: '', password: '', privateKeyPath: '', passphrase: '',
-    postUploadKind: 'none', postUploadScript: '', postUploadCommand: ''
+    postUploadKind: 'none', postUploadScript: '', postUploadCommand: '',
+    preUploadKind: 'none', preUploadScript: '', preUploadCommand: ''
   }
   editingMappings.value = []
   resetTempMapping()
@@ -206,7 +212,11 @@ function startEdit(target: any) {
       : (stash?.kind === 'script' ? stash.value : (target.postUploadScript || '')),
     postUploadCommand: target.postUpload?.kind === 'command'
       ? target.postUpload.value
-      : (stash?.kind === 'command' ? stash.value : '')
+      : (stash?.kind === 'command' ? stash.value : ''),
+    // 上传前执行：不执行时从 stash 回填（只用于编辑，永不执行）
+    preUploadKind: target.preUpload?.kind ?? target.preUploadStash?.kind ?? 'none',
+    preUploadScript: target.preUpload?.kind === 'script' ? target.preUpload.value : (target.preUploadStash?.kind === 'script' ? target.preUploadStash.value : ''),
+    preUploadCommand: target.preUpload?.kind === 'command' ? target.preUpload.value : (target.preUploadStash?.kind === 'command' ? target.preUploadStash.value : '')
   }
   // 草稿条目再次编辑：恢复上次的 SecretOp 与复制来源（R5）。
   // 否则 startEdit 的默认重置（keep / null / 空密码）会在下一次暂存时
@@ -267,11 +277,11 @@ const hint = ref<{ tone: 'success' | 'error'; text: string; title: string } | nu
 /** 测试请求代次：关闭/重开/重新测试都会自增，迟到的结果直接丢弃 */
 let testSeq = 0
 /** 缺项字段 → 输入框标红 */
-const invalid = ref({ name: false, host: false, username: false, postUpload: false })
+const invalid = ref({ name: false, host: false, username: false, postUpload: false, preUpload: false })
 
 function clearAllHints(): void {
   hint.value = null
-  invalid.value = { name: false, host: false, username: false, postUpload: false }
+  invalid.value = { name: false, host: false, username: false, postUpload: false, preUpload: false }
 }
 
 /** 校验当前表单：写页脚提示 + 字段红框，返回是否通过（规则见 utils/target-form） */
@@ -331,6 +341,8 @@ async function saveTarget(): Promise<boolean> {
     passphrase: editingForm.value.passphrase,
     // 「不执行」= postUpload:null + postUploadStash 保留内容（详见 target-form.ts 的 postUploadFields）
     ...postUploadFields(editingForm.value, lastActivePostUpload.value, originalStash.value),
+    // 上传前执行（目标机）：与测试连接共用同一份构造，避免两边写漂
+    ...preUploadFields(editingForm.value),
     mappings: editingMappings.value.map((m: any) => ({
       localPrefix: m.localPrefix,
       remotePath: m.remotePath,
@@ -442,15 +454,13 @@ function doDelete() {
 
 const postUploadSupported = computed(() => editingForm.value.protocol === 'sftp' || editingForm.value.protocol === 'local')
 
-/** 「不执行」下的保留提示：让用户知道内容没丢，且它不会被执行 */
-const inactiveHint = computed(() => {
-  if (editingForm.value.postUploadKind !== 'none') return ''
-  const last = lastActivePostUpload.value ?? originalStash.value
-  if (!last) return ''
-  return last.kind === 'script'
-    ? `已保留上次的脚本路径：${last.value}（切回「执行脚本」即可继续用；这次不会执行）`
-    : `已保留上次的命令：${last.value}（切回「执行命令」即可继续用；这次不会执行）`
-})
+/** 上传前执行：不执行 / 脚本 / 命令（都在目标机上执行） */
+const preUploadOptions = computed(() => [
+  { value: 'none' as const, label: '不执行' },
+  { value: 'script' as const, label: '执行脚本', hint: '脚本会先传到目标临时目录再执行' },
+  { value: 'command' as const, label: '执行命令', hint: '在目标上执行命令' }
+])
+
 const postUploadOptions = computed(() => [
   { value: 'none' as const, label: '不执行', disabled: false, hint: '上传完成后不做额外动作' },
   { value: 'script' as const, label: '执行脚本', disabled: !postUploadSupported.value, hint: postUploadSupported.value ? '脚本会先传到目标临时目录（内容一致则跳过）再执行' : '仅 SFTP / 本地目录目标支持' },
@@ -463,19 +473,26 @@ watch(
   () => { if (!postUploadSupported.value) editingForm.value.postUploadKind = 'none' }
 )
 
-async function pickScriptFile() {
+/**
+ * 选脚本文件。
+ * `phase` 必须显式传：上传前/上传后是两个独立字段，共用同一个函数却不区分阶段，
+ * 就会出现“点了上传前的浏览、值却写进了上传后输入框”（保存后上传前配置静默失效）。
+ */
+async function pickScriptFile(phase: 'pre' | 'post' = 'post') {
   try {
-    const current = editingForm.value.postUploadScript.trim()
+    const current = (phase === 'pre' ? editingForm.value.preUploadScript : editingForm.value.postUploadScript).trim()
     const defaultPath = current ? current.replace(/[\\/][^\\/]*$/, '') : undefined
     const filePath = await window.deployApi.openFileDialog({
-      title: '选择上传后要执行的本地脚本',
+      title: phase === 'pre' ? '选择上传前要执行的本地脚本' : '选择上传后要执行的本地脚本',
       filters: [
         { name: '脚本', extensions: ['sh', 'bash', 'ps1', 'bat', 'cmd', 'py', 'js'] },
         { name: 'All Files', extensions: ['*'] }
       ],
       ...(defaultPath ? { defaultPath } : {})
     })
-    if (filePath) editingForm.value.postUploadScript = filePath
+    if (!filePath) return
+    if (phase === 'pre') editingForm.value.preUploadScript = filePath
+    else editingForm.value.postUploadScript = filePath
   } catch (error) {
     reportError('选择脚本文件失败', error)
   }
@@ -560,6 +577,8 @@ function buildSecretPatch () {
     postUpload: editingForm.value.postUploadKind === 'none'
       ? null
       : { kind: editingForm.value.postUploadKind, value: editingForm.value.postUploadScript || editingForm.value.postUploadCommand },
+    // 上传前执行（目标机）：与保存共用同一份构造
+    ...preUploadFields(editingForm.value),
     mappings: editingMappings.value
   }
 }
@@ -805,11 +824,67 @@ function removeTempMapping(idx: number) {
         </div>
       </div>
 
+      <!-- 上传前执行：与上传后同一套目标机执行环境；失败 → 本次上传直接退出 -->
+      <div class="form-section">
+        <h5 class="form-section-title">上传前执行</h5>
+        <div class="form-row">
+          <FormField label="上传前执行方式" class="full">
+            <div class="segmented" role="radiogroup" aria-label="上传前执行方式">
+              <button
+                v-for="opt in preUploadOptions"
+                :key="opt.value"
+                type="button"
+                class="segment"
+                role="radio"
+                :aria-checked="editingForm.preUploadKind === opt.value"
+                :class="{ on: editingForm.preUploadKind === opt.value }"
+                :title="opt.hint"
+                @click="editingForm.preUploadKind = opt.value"
+              >{{ opt.label }}</button>
+            </div>
+          </FormField>
+        </div>
+
+        <!-- 不写提示文案：信息已经在字段名里；保留固定高度，切执行方式时弹窗不跳 -->
+        <div v-if="editingForm.preUploadKind === 'script'" class="form-row exec-row">
+          <FormField for="tgt-pre-script" class="full">
+            <div class="file-picker">
+              <input
+                id="tgt-pre-script"
+                v-model="editingForm.preUploadScript"
+                :class="{ invalid: invalid.preUpload }"
+                :aria-invalid="invalid.preUpload || undefined"
+                aria-required="true"
+                aria-label="上传前脚本文件"
+                placeholder="例如：/opt/app/scripts/build.sh 或 scripts/build.sh（相对项目根）"
+              />
+              <button class="browse-btn" aria-label="选择上传前脚本文件" title="选择上传前脚本文件" @click="pickScriptFile('pre')">浏览</button>
+            </div>
+          </FormField>
+        </div>
+
+        <div v-if="editingForm.preUploadKind === 'command'" class="form-row exec-row">
+          <FormField for="tgt-pre-command" class="full">
+            <textarea
+              id="tgt-pre-command"
+              v-model="editingForm.preUploadCommand"
+              :class="{ invalid: invalid.preUpload }"
+              :aria-invalid="invalid.preUpload || undefined"
+              aria-required="true"
+              class="cmd-input"
+              rows="2"
+              aria-label="上传前命令"
+              placeholder="例如：npm run build"
+            />
+          </FormField>
+        </div>
+      </div>
+
       <!-- 上传后执行：三选一（不执行 / 脚本文件 / 命令），仅 SFTP / 本地目录可用 -->
       <div class="form-section">
         <h5 class="form-section-title">上传后执行</h5>
         <div class="form-row">
-          <FormField label="执行方式" class="full">
+          <FormField label="上传后执行方式" class="full">
             <div class="segmented" role="radiogroup" aria-label="上传后执行方式">
               <button
                 v-for="opt in postUploadOptions"
@@ -827,19 +902,16 @@ function removeTempMapping(idx: number) {
           </FormField>
         </div>
 
-        <!-- 「不执行」并不等于忘掉配置：这里固定占一行，告知内容已保留且不会被执行 -->
-        <p class="post-upload-hint" :class="{ 'is-muted': !inactiveHint }" :title="inactiveHint || undefined">{{ inactiveHint || '　' }}</p>
-
-        <div v-if="editingForm.postUploadKind === 'script'" class="form-row">
+        <div v-if="editingForm.postUploadKind === 'script'" class="form-row exec-row">
           <FormField for="tgt-post-script" class="full">
             <div class="file-picker">
               <input id="tgt-post-script" v-model="editingForm.postUploadScript" :class="{ invalid: invalid.postUpload }" :aria-invalid="invalid.postUpload || undefined" aria-required="true" aria-label="脚本文件" placeholder="例如：scripts/reload.sh" />
-              <button class="browse-btn" aria-label="选择脚本文件" title="选择脚本文件" @click="pickScriptFile">浏览</button>
+              <button class="browse-btn" aria-label="选择脚本文件" title="选择脚本文件" @click="pickScriptFile('post')">浏览</button>
             </div>
           </FormField>
         </div>
 
-        <div v-if="editingForm.postUploadKind === 'command'" class="form-row">
+        <div v-if="editingForm.postUploadKind === 'command'" class="form-row exec-row">
           <FormField for="tgt-post-command" class="full">
             <textarea
               id="tgt-post-command"
@@ -1078,18 +1150,11 @@ function removeTempMapping(idx: number) {
 .segment:hover:not(:disabled):not(.on) { background: var(--bg3); color: var(--fg); }
 .segment.on { background: var(--accent); color: var(--on-accent); }
 .segment:disabled { opacity: 0.45; cursor: not-allowed; }
-/* 「不执行」时的保留提示：常占一行（空态用全角空格占位），切换执行方式时不会导致弹窗高度跳动 */
-.post-upload-hint {
-  margin: 4px 0 0;
-  font-size: 11px;
-  line-height: 16px;
-  min-height: 16px;
-  color: var(--fg2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.post-upload-hint.is-muted { color: transparent; }
+/* 执行方式切换不跳：脚本（单行 input）与命令（textarea）高度不同，
+   给容器统一预留高度（DESIGN 铁律 8：条件渲染不得引起位移） */
+/* 预留高度按命令模式（textarea 52px）算；脚本模式单行 input 居中放，
+   多出的空间上下均分，不会在底部留一块“像缺了行字”的空白 */
+.form-row.exec-row { min-height: 52px; align-content: start; align-items: center; }
 .cmd-input {
   width: 100%; min-height: 52px; resize: vertical; box-sizing: border-box;
   padding: 8px; font-family: ui-monospace, monospace; font-size: 12px;

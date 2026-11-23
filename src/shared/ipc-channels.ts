@@ -30,7 +30,12 @@ export const IpcChannels = {
   /** 主进程 → 渲染进程：本次上传在排队（前面还有 ahead 个会话） */
   DEPLOY_QUEUED: 'deploy:queued',
   DEPLOY_PROGRESS: 'deploy:progress', // 主进程 → 渲染进程推送事件
-  DEPLOY_LOG_ENTRY: 'deploy:log-entry', // 主进程 → 渲染进程：CLI / MCP 触发的上传结果（含来源标注）
+  /** 主进程 → 渲染进程：上传结果条目（桌面 / CLI / MCP，含来源标注） */
+  DEPLOY_LOG_ENTRY: 'deploy:log-entry',
+  /** 拉取某项目的上传历史（已持久化，重启仍在） */
+  DEPLOY_HISTORY_LOAD: 'deploy:history-load',
+  /** 清空某项目的上传历史（同时删磁盘文件） */
+  DEPLOY_HISTORY_CLEAR: 'deploy:history-clear',
 
   // 配置
   CONFIG_LOAD: 'config:load',

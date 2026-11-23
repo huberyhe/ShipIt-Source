@@ -70,7 +70,7 @@ export interface ServerHandlerDeps {
      * 队列任务上下文：取消信号（看门狗超时）与“真正开始”回调都必须往下传。
      * markStarted 让队列在拿到执行链后重置看门狗（F9）。
      */
-    jobCtx?: { signal?: AbortSignal; markStarted?: () => void }
+    jobCtx?: { signal?: AbortSignal; markStarted?: () => void; projectRoot?: string }
   ) => Promise<DeployResult>
 }
 
@@ -418,7 +418,8 @@ export function deployHandler(deps: ServerHandlerDeps): RouteHandler {
         target: name,
         projectRoot,
         totalFiles: tasks.length,
-        job: (jobCtx) => deps.deploy(tasks, target, jobCtx.onProgress, jobCtx)
+        job: (jobCtx) =>
+          deps.deploy(tasks, target, jobCtx.onProgress, { ...jobCtx, projectRoot })
       })
     } catch (error) {
       // 队列拒绝（如积压达上限的 QUEUE_FULL）：按信封如实上报，不当成服务端故障

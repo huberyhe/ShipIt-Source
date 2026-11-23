@@ -32,6 +32,10 @@ contextBridge.exposeInMainWorld('deployApi', {
   deployFiles: (files: string[], target: any, projectRoot: string, expectFiles?: string[]) =>
     ipcRenderer.invoke(IpcChannels.DEPLOY_UPLOAD, files, target, projectRoot, expectFiles),
   cancelDeploy: () => ipcRenderer.invoke(IpcChannels.DEPLOY_CANCEL),
+  /** 上传历史（已持久化）：按项目读取/清空 */
+  getDeployHistory: (projectPath: string, limit?: number) =>
+    ipcRenderer.invoke(IpcChannels.DEPLOY_HISTORY_LOAD, projectPath, limit),
+  clearDeployHistory: (projectPath: string) => ipcRenderer.invoke(IpcChannels.DEPLOY_HISTORY_CLEAR, projectPath),
   // 仅桌面窗口自己的上传会话（队列任务不推逐文件进度）
   onDeployProgress: (callback: (data: { current: number; total: number; file: string; bytes?: { done: number; total: number } }) => void) => {
     ipcRenderer.on(IpcChannels.DEPLOY_PROGRESS, (_event, data) => callback(data))

@@ -57,6 +57,10 @@ export interface IpcAdapter {
   ): Promise<unknown>
   deployCancel(windowId: number): Promise<unknown>
   testConnectionDraft(target: any): Promise<unknown>
+  /** 上传日志历史（按项目必填；后端只保留 30 天内） */
+  historyList(project: string, limit?: number): Promise<unknown>
+  /** 清空某项目的历史（返回删掉的条数） */
+  historyClear(project: string): Promise<unknown>
 }
 
 
@@ -127,6 +131,9 @@ export function createRemoteAdapter (host: RemoteHost): IpcAdapter {
     serverConfigSave: async (patch) => unwrapEnvelope(await host.post('/server/config', { patch })),
     serverTokenRotate: async () => unwrapEnvelope(await host.post('/server/token')),
     serverExport: async () => unwrapEnvelope(await host.post('/server/export')),
+    historyList: async (project, limit) =>
+      unwrapEnvelope(await host.get('/history/logs', { project, ...(limit ? { limit: String(limit) } : {}) })),
+    historyClear: async (project) => unwrapEnvelope(await host.post('/history/clear', { project })),
     projectViewSave: async (project, patch) =>
       unwrapEnvelope(await host.post('/projects/view', { project, patch })),
     deployPreview: async (files, projectRoot, target) =>

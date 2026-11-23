@@ -1104,6 +1104,24 @@ function buildWalker() {
         if (!rows.some(r => r.includes('docs/guide.md') || r.includes('docs\\guide.md'))) {
           problems.push('明细里没有 docs/guide.md（实际：' + rows.join(' / ').slice(0, 120) + '）')
         }
+
+        // 点日志里的文件行 → 应在文件树里展到并选中该文件（功能回归）
+        const fileRow = Array.from(document.querySelectorAll('.log-file-row'))
+          .find(r => (r.textContent || '').includes('docs/guide.md') || (r.textContent || '').includes('docs\\guide.md'))
+        const pathBtn = fileRow && fileRow.querySelector('.log-file-path')
+        if (!pathBtn) { problems.push('文件行里没有可点击的路径'); return problems }
+        if (pathBtn.disabled) { problems.push('本项目内的文件却不可定位（按钮被禁用）'); return problems }
+        pathBtn.click()
+        await new Promise(r => setTimeout(r, 1200))
+        // 不写带反斜杠的正则（模板字符串里两层转义很容易写错）：只看首尾片段
+        const selected = Array.from(document.querySelectorAll('.ftn-row.selected')).map(r => (r.dataset.path || '').toLowerCase())
+        if (!selected.some(p => p.includes('docs') && p.endsWith('guide.md'))) {
+          problems.push('点击后文件树没有选中 docs/guide.md（实际选中：' + selected.join(' | ').slice(0, 120) + '）')
+        }
+        const docsRow = Array.from(document.querySelectorAll('.ftn-row')).find(r => (r.dataset.path || '').toLowerCase().endsWith('docs'))
+        if (!docsRow || docsRow.getAttribute('aria-expanded') !== 'true') {
+          problems.push('点击后父目录 docs 没有自动展开')
+        }
         return problems
       })()`
     },

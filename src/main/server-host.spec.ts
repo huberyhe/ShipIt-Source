@@ -29,7 +29,19 @@ afterEach(async () => {
       // 已退出
     }
   }
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  // 后端的历史落盘是 fire-and-forget：备份进程刚杀完时可能还有一次 rename 在途，
+  // 立刻 rmdir 会 ENOTEMPTY/EBUSY（Windows）。短重试即可，不伪造失败。
+  for (const dir of dirs.splice(0)) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+        break
+      } catch (error) {
+        if (attempt >= 5) throw error
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+    }
+  }
 })
 
 describe('main/server-host', () => {

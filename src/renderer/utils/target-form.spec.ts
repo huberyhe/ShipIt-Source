@@ -5,7 +5,7 @@
  * 提示文案去重、测试结果回退文案。
  */
 import { describe, expect, it } from 'vitest'
-import { copyNameOf, duplicateNameOf, invalidFrom, missingFields, postUploadFields, testResultHint, validationMessage, type TargetFormInput } from './target-form'
+import { copyNameOf, duplicateNameOf, invalidFrom, missingFields, postUploadFields, preUploadFields, testResultHint, validationMessage, type TargetFormInput } from './target-form'
 
 const base = (over: Partial<TargetFormInput> = {}): TargetFormInput => ({
   name: 'dev',
@@ -15,6 +15,9 @@ const base = (over: Partial<TargetFormInput> = {}): TargetFormInput => ({
   postUploadKind: 'none',
   postUploadScript: '',
   postUploadCommand: '',
+  preUploadKind: 'none',
+  preUploadScript: '',
+  preUploadCommand: '',
   ...over
 })
 
@@ -51,7 +54,7 @@ describe('missingFields', () => {
 describe('invalidFrom', () => {
   it('按 key 映射红框，与文案无关', () => {
     const invalid = invalidFrom([{ key: 'host', label: '本地根目录' }])
-    expect(invalid).toEqual({ name: false, host: true, username: false, postUpload: false })
+    expect(invalid).toEqual({ name: false, host: true, username: false, postUpload: false, preUpload: false })
   })
 
   it('脚本与命令都归到 postUpload 一个位上（互斥，不会同时出现）', () => {
@@ -87,6 +90,30 @@ describe('testResultHint', () => {
       text: '连接被拒绝',
       title: '连接被拒绝'
     })
+  })
+})
+
+describe('preUploadFields（上传前执行：保存与测试同源）', () => {
+  it('不执行 → null（不误用 stash）', () => {
+    expect(preUploadFields(base({ preUploadKind: 'none', preUploadScript: 'a.sh' }))).toEqual({ preUpload: null })
+  })
+
+  it('选了方式但内容为空 → null（不保存一个空钩子）', () => {
+    expect(preUploadFields(base({ preUploadKind: 'command', preUploadCommand: '   ' }))).toEqual({ preUpload: null })
+  })
+
+  it('脚本 / 命令分别取各自字段，并去首尾空白', () => {
+    expect(preUploadFields(base({ preUploadKind: 'script', preUploadScript: '  scripts/build.sh  ' }))).toEqual({
+      preUpload: { kind: 'script', value: 'scripts/build.sh' }
+    })
+    expect(preUploadFields(base({ preUploadKind: 'command', preUploadCommand: ' npm run build ' }))).toEqual({
+      preUpload: { kind: 'command', value: 'npm run build' }
+    })
+  })
+
+  it('切模式不会把另一个字段的值带进去', () => {
+    const form = base({ preUploadKind: 'command', preUploadScript: 'scripts/build.sh', preUploadCommand: '' })
+    expect(preUploadFields(form)).toEqual({ preUpload: null })
   })
 })
 

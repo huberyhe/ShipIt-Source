@@ -8,6 +8,7 @@
  */
 import { randomBytes } from 'crypto'
 import { promises as fsp } from 'fs'
+import { join } from 'path'
 import { ConfigStore } from '../main/services/config-store'
 import { DeployService } from '../main/services/deploy-service'
 import { createQueue } from '../main/services/deploy-queue'
@@ -19,6 +20,8 @@ import { createLocalServer, type RouteHandler } from '../main/services/local-ser
 import { loadServerConfig } from '../main/services/server-config'
 import { PROTOCOL_VERSION } from '../shared/cli-contract'
 import { ADMIN_ROUTES, PUBLIC_ROUTES } from './routes'
+import { DEFAULT_RETENTION_DAYS, DeployHistoryStore } from './deploy-history'
+import { entryFromRecord } from './deploy-log'
 
 export interface OpenedProject {
   path: string
@@ -48,6 +51,36 @@ export function createRuntime (options: RuntimeOptions) {
   const git = new GitService()
   const files = new FileService()
   const projectContext = new ProjectContext()
+  /**
+   * 上传日志历史（按项目分文件）。
+   *
+   * 唯一写者就是本进程：桌面直连（/deploy/direct）与队列结算（onTaskSettled）都往这里写，
+   * 主进程只负责广播 —— 这样“界面看到的”与“磁盘上留下的”是同一份组装逻辑（deploy-log.ts）。
+   */
+  const history = new DeployHistoryStore({ dir: join(options.dataDir, 'deploy-history') })
+
+  /**
+   * 从配置刷新保留天数（只允许手改 deploy-config.json）。
+   * 不在 ConfigStore 的 OWNED_KEYS 里 → 任何 owned 写都不会把它改成默认值。
+   */
+  async function refreshHistoryRetention (): Promise<void> {
+    try {
+      const cfg = (await configStore.load()) as { deployHistoryRetentionDays?: unknown }
+      const raw = Number(cfg.deployHistoryRetentionDays)
+      history.setRetentionDays(
+        Number.isFinite(raw) && raw >= 1 && raw <= 3650 ? Math.floor(raw) : DEFAULT_RETENTION_DAYS
+      )
+    } catch (error) {
+      // 读不到配置就用默认 30 天：日志正文写失败只留诊断，不影响上传
+      process.stderr.write(`[shipit] 读取日志保留天数失败，用默认值：${String(error)}\n`)
+    }
+  }
+  void refreshHistoryRetention()
+
+  /** 历史写入失败只留痕：不允许反向影响上传结果与广播 */
+  function reportHistoryError (error: unknown): void {
+    process.stderr.write(`[shipit] 上传日志写入失败：${error instanceof Error ? error.message : String(error)}\n`)
+  }
 
   const instanceId = randomBytes(8).toString('hex')
   /** 宿主 token：只经 ready 分发给父进程，不落盘 */
@@ -95,7 +128,13 @@ export function createRuntime (options: RuntimeOptions) {
   const queue = createQueue({
     onCallbackError: (where, error) => emit('log', { level: 'error', scope: 'queue', message: `${where}: ${String(error)}` }),
     onTaskChanged: () => emit('queue.snapshot', statusSnapshot()),
-    onTaskSettled: (record) => emit('task.settled', record)
+    onTaskSettled: (record) => {
+      emit('task.settled', record)
+      // 落盘与广播用同一个组装函数（失败优先于 result：超时任务不得记成成功）
+      const entry = entryFromRecord(record)
+      if (!entry) return
+      void history.append(entry).catch(reportHistoryError)
+    }
   })
 
   const handlers = createServerHandlers({
@@ -157,6 +196,8 @@ export function createRuntime (options: RuntimeOptions) {
       // 否则排队等桌面上传的时间也会计入 10 分钟的传输预算。
       deployService.deploy(tasks, target, onProgress, 'queue', {
         signal: ctx?.signal,
+        // 上传前命令以项目根为 cwd（队列路径没有窗口上下文，不传就会跑在后端进程目录）
+        ...(ctx?.projectRoot ? { projectRoot: ctx.projectRoot } : {}),
         ...(ctx?.markStarted ? { markStarted: ctx.markStarted } : {})
       })
   }, () => publicState)
@@ -265,6 +306,8 @@ export function createRuntime (options: RuntimeOptions) {
     isDraining: () => draining,
     configStore,
     deployService,
+    history,
+    refreshHistoryRetention,
     queue,
     git,
     files,
@@ -336,6 +379,9 @@ export function createRuntime (options: RuntimeOptions) {
     },
     /** 真正停止两个 listener（在响应写回后调用） */
     async finalize () {
+      // 先把在途的历史落盘写完（append 是 fire-and-forget）：
+      // 不然进程直接退出/目录被清时，Windows 上会报 EBUSY，丢最后一条记录
+      await history.flush()
       await stopAll()
     }
   }

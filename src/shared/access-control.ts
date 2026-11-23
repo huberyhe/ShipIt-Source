@@ -50,6 +50,8 @@ export const DESKTOP_ONLY_PATH_PREFIXES = [
   '/mappings/',
   '/plan/preview',
   '/test-connection/draft',
+  // 上传日志历史（按项目持久化）：只有桌面界面会读/清，公开端点不提供
+  '/history/',
   '/events',
   '/shutdown'
 ] as const

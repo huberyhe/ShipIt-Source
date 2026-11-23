@@ -12,7 +12,7 @@
 import { createHash } from 'crypto'
 import { spawn } from 'child_process'
 import { promises as fsp, existsSync } from 'fs'
-import { basename, extname } from 'path'
+import { basename, extname, isAbsolute, resolve } from 'path'
 import type { DeployTarget, PostUploadScriptResult } from '../../shared/types'
 
 /** 远端临时目录（固定，可预测，便于清理） */
@@ -38,6 +38,8 @@ function shellQuote(value: string): string {
 
 export interface RunScriptOptions {
   target: DeployTarget
+  /** 取消信号：用户点取消/看门狗超时时不再干等（钩子可能跑很久） */
+  signal?: AbortSignal
   /** sftp 会话（local 协议不需要） */
   sftpClient?: { put: (l: string, r: string) => Promise<unknown>; stat: (r: string) => Promise<{ size?: number } | undefined>; mkdir: (r: string, recursive?: boolean) => Promise<unknown>; chmod?: (r: string, mode: number) => Promise<unknown>; client?: unknown } | null
   isLocal: boolean
@@ -59,10 +61,37 @@ export function postUploadOf(target: DeployTarget): { kind: 'script' | 'command'
   return legacy ? { kind: 'script', value: legacy } : null
 }
 
+/**
+ * 在**目标机**上执行一段命令/脚本（上传前、上传后共用）。
+ *
+ * 两段钩子的执行环境必须完全一致（设置里写的就是“在目标上执行”）：
+ * SFTP → 脚本先传到目标临时目录再 `sh` 执行；local → 在目标根目录执行；
+ * FTP 系列没有 exec 能力 → skipped。
+ *
+ * `config` 由调用方显式传入（上传前/上传后各一份），不在这里猜字段。
+ */
+/** 上传后钩子：与上传前共用 runScriptOnTarget，只是配置来源不同 */
 export async function runPostUploadScript(options: RunScriptOptions): Promise<PostUploadScriptResult> {
+  return runScriptOnTarget({ ...options, config: postUploadOf(options.target), label: '上传后执行' })
+}
+
+export async function runScriptOnTarget(
+  options: RunScriptOptions & {
+    config?: { kind: 'script' | 'command'; value: string } | null
+    /** 脚本相对路径的解析基准（上传前钩子传项目根：本地脚本文件得先读得到才能传上去） */
+    scriptBaseDir?: string
+    /** 钩子名字，仅用于 skipped 文案 */
+    label?: string
+  }
+): Promise<PostUploadScriptResult> {
   const startedAt = Date.now()
-  const config = postUploadOf(options.target)
-  const scriptPath = config?.value ?? ''
+  const config = options.config === undefined ? postUploadOf(options.target) : options.config
+  const label = options.label ?? '上传后执行'
+  const rawPath = config?.value ?? ''
+  const scriptPath =
+    config?.kind === 'script' && rawPath && !isAbsolute(rawPath) && options.scriptBaseDir
+      ? resolve(options.scriptBaseDir, rawPath)
+      : rawPath
   const base: PostUploadScriptResult = {
     kind: config?.kind,
     status: 'failed',
@@ -72,7 +101,7 @@ export async function runPostUploadScript(options: RunScriptOptions): Promise<Po
     durationMs: 0
   }
 
-  if (!scriptPath) return { ...base, status: 'skipped', message: '未配置上传后执行' }
+  if (!scriptPath) return { ...base, status: 'skipped', message: `未配置${label}` }
   if (config!.kind === 'command') {
     if (options.target.protocol !== 'sftp' && options.target.protocol !== 'local') {
       return {
@@ -85,17 +114,15 @@ export async function runPostUploadScript(options: RunScriptOptions): Promise<Po
     const timeout = options.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS
     const run =
       options.target.protocol === 'local'
-        ? await execShell(scriptPath, options.target, timeout)
-        : await execRemote((options.sftpClient as { client?: unknown } | null)?.client, scriptPath, timeout)
+        ? await execShell(scriptPath, options.target, timeout, options.signal)
+        : await execRemote((options.sftpClient as { client?: unknown } | null)?.client, scriptPath, timeout, options.signal)
     // 必须带 base：run 只有 exitCode/stdout/stderr，缺 kind 时日志会把「命令」写成「脚本」
     return { ...base, ...run, status: run.exitCode === 0 ? 'success' : 'failed', durationMs: Date.now() - startedAt }
   }
-  if (!existsSync(scriptPath)) {
-    return { ...base, status: 'failed', message: `本地脚本不存在：${scriptPath}`, durationMs: Date.now() - startedAt }
-  }
-
   const protocol = options.target.protocol
   if (protocol !== 'sftp' && protocol !== 'local') {
+    // 先判协议再查本地文件：否则 FTP 目标 + 不存在的脚本路径会报“脚本不存在”→ failed，
+    // 上传前钩子把整次上传误中止（它本来只是该被跳过）
     return {
       ...base,
       status: 'skipped',
@@ -104,10 +131,14 @@ export async function runPostUploadScript(options: RunScriptOptions): Promise<Po
     }
   }
 
+  if (!existsSync(scriptPath)) {
+    return { ...base, status: 'failed', message: `本地脚本不存在：${scriptPath}`, durationMs: Date.now() - startedAt }
+  }
+
   const timeoutMs = options.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS
 
   if (protocol === 'local') {
-    const run = await execLocal(scriptPath, options.target, timeoutMs)
+    const run = await execLocal(scriptPath, options.target, timeoutMs, options.signal)
     return { ...base, ...run, status: run.exitCode === 0 ? 'success' : 'failed', durationMs: Date.now() - startedAt }
   }
 
@@ -143,7 +174,7 @@ export async function runPostUploadScript(options: RunScriptOptions): Promise<Po
     if (sftp.chmod) await sftp.chmod(remotePath, 0o700)
 
     const command = `sh ${shellQuote(remotePath)}`
-    const result = await execRemote(sftp.client, command, timeoutMs)
+    const result = await execRemote(sftp.client, command, timeoutMs, options.signal)
     return {
       ...base,
       ...result,
@@ -162,7 +193,8 @@ export async function runPostUploadScript(options: RunScriptOptions): Promise<Po
 function execLocal(
   scriptPath: string,
   target: DeployTarget,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(scriptPath, [], {
@@ -179,6 +211,10 @@ function execLocal(
     child.stderr?.on('data', (d) => (stderr += d.toString()))
     child.on('error', (error) => resolve({ exitCode: null, stdout: truncate(stdout), stderr: truncate(error.message) }))
     child.on('close', (code) => resolve({ exitCode: code, stdout: truncate(stdout), stderr: truncate(stderr) }))
+    // 取消：杀掉子进程，不留一个孤立的构建进程在后台
+    signal?.addEventListener('abort', () => {
+      try { child.kill() } catch { /* 已退出 */ }
+    }, { once: true })
   })
 }
 
@@ -186,7 +222,8 @@ function execLocal(
 function execShell(
   command: string,
   target: DeployTarget,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(command, {
@@ -201,6 +238,9 @@ function execShell(
     child.stderr?.on('data', (d) => (stderr += d.toString()))
     child.on('error', (error) => resolve({ exitCode: null, stdout: truncate(stdout), stderr: truncate(error.message) }))
     child.on('close', (code) => resolve({ exitCode: code, stdout: truncate(stdout), stderr: truncate(stderr) }))
+    signal?.addEventListener('abort', () => {
+      try { child.kill() } catch { /* 已退出 */ }
+    }, { once: true })
   })
 }
 
@@ -208,7 +248,8 @@ function execShell(
 function execRemote(
   client: unknown,
   command: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
   const ssh = client as
     | { exec?: (cmd: string, cb: (err: Error | undefined, stream: any) => void) => void }
@@ -238,13 +279,34 @@ function execRemote(
       let code: number | null = null
       stream.on('data', (d: Buffer) => (stdout += d.toString()))
       stream.stderr.on('data', (d: Buffer) => (stderr += d.toString()))
-      stream.on('exit', (exitCode: number) => (code = exitCode))
+      stream.on('exit', (exitCode: number) => {
+        code = exitCode
+        // 命令拉起后台进程（`nohup x > log &`）时 stdout 不关，'close' 可能永远不来：
+        // 退码已拿到就给它一个短宽限后收工，不要干等 60s 定时器
+        setTimeout(() => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve({ exitCode: code, stdout: truncate(stdout), stderr: truncate(stderr) })
+        }, 500)
+      })
       stream.on('close', () => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         resolve({ exitCode: code, stdout: truncate(stdout), stderr: truncate(stderr) })
       })
+      // 取消：收到信号就结束等待（远端命令可能仍在跑，不能谎报“已回滚”）
+      signal?.addEventListener(
+        'abort',
+        () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve({ exitCode: null, stdout: truncate(stdout), stderr: '上传前执行被取消' })
+        },
+        { once: true }
+      )
     })
   })
 }
