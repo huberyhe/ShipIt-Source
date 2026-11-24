@@ -4,19 +4,21 @@ import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { ChevronsUpDown, ChevronsDownUp, RefreshCw } from 'lucide-vue-next'
 import { useUiStore } from '../../stores/ui'
 import { useGitStore } from '../../stores/git'
-import { statusClassOf, statusShort } from '../../utils/change-status'
 import { reduceSelection, shouldCollapseOnSpace } from '../../utils/selection'
 import { isEscapeKey, isSelectAllKey, parentRowOf, visibleRows } from '../../utils/tree-keyboard'
 import { isOnRow, leaveZoneBackward, tabIntoZoneControls } from '../../utils/focus-zone'
 import { useDeployStore } from '../../stores/deploy'
 import { useProjectStore } from '../../stores/project'
+import { useFilesStore } from '../../stores/files'
+import { joinProjectPath } from '../../utils/reveal-path'
+import { buildChangeTree } from '../../utils/change-tree'
 import DiffPreview from '../git/DiffPreview.vue'
 import GitChangeTreeNode from '../git/GitChangeTreeNode.vue'
 import EmptyState from '../common/EmptyState.vue'
 import ViewHeader from '../common/ViewHeader.vue'
 import IconButton from '../common/IconButton.vue'
 import RefreshStamp from '../common/RefreshStamp.vue'
-import type { ChangeTreeNode } from '../../types/git'
+import type { ChangeTreeNode, RepoRowMeta } from '../../types/git'
 import ContextMenu from '../common/ContextMenu.vue'
 import ServerTargetMenu from '../common/ServerTargetMenu.vue'
 import { useDeployHotkeys } from '../../composables/useDeployHotkeys'
@@ -33,6 +35,7 @@ const refreshHint = `每 ${AUTO_REFRESH_MS / 1000} 秒静默刷新；切回本�
 
 // 服务器选择菜单（Ctrl+Shift+X 唤起，数字键或鼠标选择）
 const uiStore = useUiStore()
+const filesStore = useFilesStore()
 const selectedPaths = ref<string[]>([])
 /** 选区规模发布给 uiStore（单一来源；菜单栏读它，不再用 DOM 探针） */
 watch(() => selectedPaths.value.length, (count) => uiStore.setSelectionCount(count), { immediate: true })
@@ -294,77 +297,6 @@ onUnmounted(() => {
   window.removeEventListener('refresh-view', onRefreshView)
 })
 
-/**
- * 变更列表 → 目录树。
- *
- * `prefix` 用于**仓库分组**：按「仓库内相对路径」分层（否则仓库行下面会又出现一层同名目录），
- * 但节点 `path` 仍是**项目相对**全路径 —— 上传链路靠它拼绝对路径，不能改成仓库相对。
- */
-function buildChangeTree(changes: Array<{ relativePath: string; status: string }>, prefix = ''): ChangeTreeNode[] {
-  const root: ChangeTreeNode[] = []
-  const dirMap = new Map<string, ChangeTreeNode>()
-  const head = prefix === '' ? '' : `${prefix}/`
-
-  const sorted = [...changes].sort((a, b) => a.relativePath.localeCompare(b.relativePath))
-
-  for (const change of sorted) {
-    const full = change.relativePath.replace(/\\/g, '/')
-    const sub = head && full.startsWith(head) ? full.slice(head.length) : full
-    const parts = sub.split('/')
-    let currentLevel = root
-    let currentPath = ''
-
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i]
-      currentPath = currentPath ? currentPath + '/' + part : part
-      const isLast = i === parts.length - 1
-
-      if (isLast) {
-        currentLevel.push({
-          name: part,
-          path: full,
-          isDirectory: false,
-          children: [],
-          change: {
-            status: change.status,
-            // 短标记与类名统一由 utils/change-status 提供（与 Git 日志视图同一套词汇表）
-            label: statusShort(change.status),
-            cssClass: statusClassOf(change.status)
-          }
-        })
-      } else {
-        let dir = dirMap.get(currentPath)
-        if (!dir) {
-          dir = {
-            name: part,
-            path: currentPath,
-            isDirectory: true,
-            children: [],
-            change: null
-          }
-          currentLevel.push(dir)
-          dirMap.set(currentPath, dir)
-        }
-        currentLevel = dir.children
-      }
-    }
-  }
-
-  // 按名称排序（目录优先）
-  function sortNodes(nodes: ChangeTreeNode[]) {
-    nodes.sort((a, b) => {
-      if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
-      return a.name.localeCompare(b.name)
-    })
-    for (const node of nodes) {
-      if (node.children.length > 0) sortNodes(node.children)
-    }
-  }
-  sortNodes(root)
-
-  return root
-}
-
 const changeTree = computed(() => buildChangeTree(gitStore.changes))
 
 /** 仓库在项目里的相对目录（`/` 归一；根仓库为 ''） */
@@ -410,12 +342,14 @@ const repoGroups = computed(() =>
 
 /** 仓库节点 → 分支 / 错误 / 文件数（展示用元数据，不往树结构里塞 UI 字段） */
 const repoMeta = computed(() => {
-  const map: Record<string, { branch?: string; error?: string; fileCount: number }> = {}
+  const map: Record<string, RepoRowMeta> = {}
   for (const group of repoGroups.value) {
     map[group.key] = {
       branch: group.repo.branch,
       error: group.repo.error,
-      fileCount: group.repo.changes.length
+      fileCount: group.repo.changes.length,
+      // 仓库根本机的绝对路径：仓库分组行 '/' 的“复制/显示”靠它，否则只能报“路径无效”
+      repoPath: group.repo.repoPath
     }
   }
   return map
@@ -554,6 +488,43 @@ function quickDeploy(node: ChangeTreeNode, targetId?: string): void {
   void deploySelection(targetId)
 }
 
+/**
+ * 在文件树里定位：Git 变更树的 `path` 是**项目相对**路径，文件树用绝对路径。
+ *
+ * 统一规则：**精确命中才跳**。
+ * - 已删除的文件在树里不存在 → 不跳，提示「文件已删除」；
+ * - 目录/文件解析不到（被忽略、已消失、只命中前缀）→ 不跳，直接提示；
+ * - 只有 'sub/' 这类真实存在的仓库目录、以及普通目录/文件才会真的切视图。
+ * 之前“解析不到就落到祖先目录”会把用户带到另一行，等同于静默换了目标。
+ */
+/** 定位失败的统一文案：不点名、不解释原因（用户要的就是这一句） */
+const NOT_FOUND_TEXT = '无法在文件树中定位，文件不存在'
+
+async function revealInTree(relativePath: string): Promise<void> {
+  const root = projectStore.projectPath
+  if (!root) return
+  const normalized = relativePath.replace(/[/\\]+$/, '')
+  // 仓库分组行的 '/'（项目根）在树里**没有对应的行**：属于“无法定位”，不跳也不假装跳到顶部
+  if (!normalized) {
+    toastError('项目根在文件树里没有对应的行，无法定位')
+    return
+  }
+  // 已删除的文件在文件树里不存在：不跳（跳过去只能落到父目录，等于换了目标）
+  if (nodeIndex.value.get(relativePath)?.change?.status === 'deleted') {
+    toastError(NOT_FOUND_TEXT)
+    return
+  }
+  const abs = joinProjectPath(root, normalized)
+  const hit = await filesStore.resolveTreePath(root, abs)
+  if (!hit?.exact) {
+    // **未命中就不跳**：留在当前视图并说明原因，避免“跳过去落到别的地方”
+    toastError(NOT_FOUND_TEXT)
+    return
+  }
+  filesStore.requestRevealInTree(hit.path)
+  uiStore.switchView('filetree')
+}
+
 async function handleDeployFile(filePath: string, targetId?: string) {
   if (!projectStore.projectPath) return
   deployingPath.value = filePath
@@ -652,6 +623,7 @@ const selectionText = computed(() => {
           @select-all-visible="selectAllVisible"
           @clear-selection="clearSelection"
           @show-diff="previewFile = $event"
+          @reveal-in-tree="revealInTree"
         />
       </div>
     </div>

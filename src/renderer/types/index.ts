@@ -122,6 +122,8 @@ export interface DeployApi {
   reorderTargets: (ids: string[]) => Promise<void>
   /** 用系统浏览器打开外部链接（主进程会校验 https + 白名单域名） */
   openExternal: (url: string) => Promise<void>
+  /** 在系统资源管理器中定位本地路径（文件=高亮，目录=打开） */
+  revealInExplorer: (absPath: string) => Promise<null>
   addMapping: (targetId: string, mapping: any) => Promise<void>
   updateMapping: (targetId: string, mappingId: string, updates: any) => Promise<void>
   removeMapping: (targetId: string, mappingId: string) => Promise<void>

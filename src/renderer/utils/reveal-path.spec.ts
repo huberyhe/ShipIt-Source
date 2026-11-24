@@ -3,8 +3,9 @@ import {
   fileRevealPath,
   joinProjectPath,
   normalizeTreePath,
-  parentDirsOf,
+  nameKey,
   pathKey,
+  relativeSegments,
   sameProjectPath
 } from './reveal-path'
 
@@ -59,27 +60,29 @@ describe('joinProjectPath（相对路径 → 绝对路径）', () => {
   })
 })
 
-describe('parentDirsOf（逐级展开父目录）', () => {
-  it('返回自上而下的各级父目录，不含文件本身', () => {
-    expect(parentDirsOf('D:\\work\\app', 'D:\\work\\app\\src\\main\\index.ts')).toEqual([
-      'D:\\work\\app\\src',
-      'D:\\work\\app\\src\\main'
-    ])
-    expect(parentDirsOf('/home/app', '/home/app/src/a.ts')).toEqual(['/home/app/src'])
+
+describe('nameKey（名字比较：Windows 不区分大小写）', () => {
+  it('Windows 项目下裸名字也要小写化，否则 git 与 readdir 大小写不同就找不到', () => {
+    expect(nameKey('Ext_Plugins', 'D:\\work\\app')).toBe('ext_plugins')
+    expect(nameKey('ext_plugins', 'D:\\work\\app')).toBe('ext_plugins')
   })
 
-  it('根目录下的文件没有父目录', () => {
-    expect(parentDirsOf('D:\\work\\app', 'D:\\work\\app\\a.ts')).toEqual([])
+  it('POSIX 项目保持大小写敏感', () => {
+    expect(nameKey('Src', '/home/me/app')).toBe('Src')
+    expect(nameKey('src', '/home/me/app')).toBe('src')
   })
 
-  it('保留原始大小写（展开态键必须与树里的行路径一致）', () => {
-    expect(parentDirsOf('D:\\work\\app', 'd:\\WORK\\app\\Src\\a.ts')).toEqual([
-      'D:\\work\\app\\Src'
-    ])
+})
+
+describe('relativeSegments（按树实际子项下钻）', () => {
+  it('给出相对项目根的段列表（分隔符/大小写都不影响）', () => {
+    expect(relativeSegments('D:\\work\\app', 'D:\\work\\app\\src\\components')).toEqual(['src', 'components'])
+    expect(relativeSegments('D:\\work\\app', 'd:/WORK/app/Src/A.ts')).toEqual(['Src', 'A.ts'])
   })
 
-  it('项目外的路径不展开', () => {
-    expect(parentDirsOf('D:\\work\\app', 'D:\\other\\app\\a.ts')).toEqual([])
+  it('项目根本身 / 项目外路径 → 空', () => {
+    expect(relativeSegments('D:\\work\\app', 'D:\\work\\app')).toEqual([])
+    expect(relativeSegments('D:\\work\\app', 'D:\\other\\x')).toEqual([])
   })
 })
 

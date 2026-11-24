@@ -601,6 +601,12 @@ function prepareFixture(baseDir) {
     // 造未提交改动（Git 变更视图需要内容）
     writeFileSync(join(project, 'src', 'app', 'main.ts'), 'console.log(2)\n')
     writeFileSync(join(project, 'src', 'new-file.ts'), 'export const a = 1\n')
+    // 造一条**已删除**变更（D）：已提交的文件被删——用来验证“已删除行”的菜单置灰、
+    // “查看差异可用”、以及“不跳转文件树”。没有它，这些分支在 CI 里永远没证据。
+    writeFileSync(join(project, 'src', 'legacy.ts'), 'export const legacy = 1\n')
+    git(['add', '-A'])
+    git(['commit', '-q', '-m', '加入 legacy（随后删除）'])
+    rmSync(join(project, 'src', 'legacy.ts'))
   }
   mkdirSync(userData, { recursive: true })
 
@@ -842,6 +848,185 @@ function buildWalker() {
         return 'ok:active=' + (active ? active.textContent.replace(/\s+/g,'') : '?') + ',rows=' + document.querySelectorAll('.tree-row').length
       })()`,
       expect: [{ selector: '.tree-row' }]
+    },
+    {
+      // 已删除行（D）：菜单置灰 / 差异可用 / 不跳文件树 —— 以前夹具里没有这种行，
+      // 这组行为只有代码证据、没有机器断言。
+      id: 'git-changes-deleted',
+      role: 'project',
+      label: 'Git 变更 → 已删除文件行（置灰 + 可看差异）',
+      setup: `(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+        const tab = Array.from(document.querySelectorAll('.view-btn')).find(x=>x.textContent.includes('Git变更'))
+        if (tab) tab.click()
+        await sleep(900)
+        const findDeleted = () => Array.from(document.querySelectorAll('.tree-row.file-row'))
+          .find(r => /(^|\s)D(\s|$)/.test(((r.querySelector('.status-badge') || {}).textContent) || ''))
+        let row = findDeleted()
+        if (!row) {
+          const expand = document.querySelector('.tree-row button[aria-expanded="false"]')
+          if (expand) { expand.click(); await sleep(800); row = findDeleted() }
+        }
+        if (!row) return 'no-deleted-row'
+        const r = row.getBoundingClientRect()
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 8 }))
+        await sleep(300)
+        return document.querySelector('[role="menu"]') ? 'ok' : 'no-menu'
+      })()`,
+      expect: [{ selector: '[role="menu"]' }],
+      assertScript: `(async () => {
+        const problems = []
+        const item = (label) => Array.from(document.querySelectorAll('[role="menuitem"]'))
+          .find(el => (el.textContent || '').includes(label))
+        for (const label of ['上传所选', '上传到', '在文件树中定位', '在资源管理器中显示']) {
+          const el = item(label)
+          if (!el) { problems.push('已删除行菜单缺少「' + label + '」'); continue }
+          if (el.getAttribute('aria-disabled') !== 'true') problems.push('已删除行的「' + label + '」应置灰')
+        }
+        const diff = item('查看差异')
+        if (!diff) problems.push('已删除行菜单缺少「查看差异」')
+        else if (diff.getAttribute('aria-disabled') === 'true') problems.push('已删除行的「查看差异」不应置灰（git diff HEAD 能出内容）')
+        const copy = item('复制相对路径')
+        if (!copy) problems.push('已删除行菜单缺少「复制相对路径」')
+        else if (copy.getAttribute('aria-disabled') === 'true') problems.push('已删除行的「复制相对路径」不应置灰')
+        document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        return problems
+      })()`
+    },
+    {
+      id: 'git-changes-deleted-dblclick',
+      role: 'project',
+      label: 'Git 变更 → 双击已删除文件：看差异且不跳文件树',
+      setup: `(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+        const findDeleted = () => Array.from(document.querySelectorAll('.tree-row.file-row'))
+          .find(r => /(^|\s)D(\s|$)/.test(((r.querySelector('.status-badge') || {}).textContent) || ''))
+        let row = findDeleted()
+        if (!row) {
+          const expand = document.querySelector('.tree-row button[aria-expanded="false"]')
+          if (expand) { expand.click(); await sleep(800); row = findDeleted() }
+        }
+        if (!row) return 'no-deleted-row'
+        row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+        row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+        await sleep(1500)
+        return 'ok'
+      })()`,
+      assertScript: `(async () => {
+        const problems = []
+        const active = document.querySelector('.view-btn.active')
+        if (!active || !active.textContent.includes('Git变更')) {
+          problems.push('双击已删除文件后不应切到其它视图（当前：' + (active ? active.textContent : '?') + '）')
+        }
+        const dialog = document.querySelector('[role="dialog"][aria-modal="true"]')
+        if (!dialog) problems.push('双击已删除文件没有打开差异预览')
+        else if (!/差异/.test(dialog.textContent || '')) problems.push('预览对话框不是“差异”预览')
+        return problems
+      })()`
+    },
+    {
+      // 右键菜单里的「在文件树中定位」：直接调 handler 没法验证菜单项存在，
+      // 这里真的右键一行，断言菜单文本，再点击并断开视图是否切过去。
+      id: 'git-changes-dblclick',
+      role: 'project',
+      label: 'Git 变更 → 双击文件打开差异',
+      setup: `(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+        const tab = Array.from(document.querySelectorAll('.view-btn')).find(x=>x.textContent.includes('Git变更'))
+        if (tab) tab.click()
+        await sleep(900)
+        // 夹具有时只给一行目录：先展开，再取文件行（有状态徽标）=“目录下确实有变更”
+        let row = document.querySelector('.tree-row.file-row')
+        if (!row) {
+          const expand = document.querySelector('.tree-row button[aria-expanded="false"]')
+          if (expand) {
+            expand.click()
+            await sleep(800)
+            row = document.querySelector('.tree-row.file-row')
+          }
+        }
+        if (!row) return 'no-file-row'
+        row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+        await sleep(1200)
+        const dialog = document.querySelector('[role="dialog"][aria-modal="true"]')
+        return dialog ? 'ok' : 'no-dialog'
+      })()`,
+      assertScript: `(async () => {
+        const problems = []
+        const dialog = document.querySelector('[role="dialog"][aria-modal="true"]')
+        if (!dialog) return ['双击文件后没有打开差异预览']
+        if (!/差异/.test(dialog.textContent || '')) problems.push('预览对话框标题不是“差异”（实际：' + (dialog.textContent || '').slice(0, 40) + '）')
+        return problems
+      })()`
+    },
+    {
+      id: 'git-changes-reveal',
+      role: 'project',
+      label: 'Git 变更 → 右键「在文件树中定位」',
+      setup: `(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+        const tab = Array.from(document.querySelectorAll('.view-btn')).find(x=>x.textContent.includes('Git变更'))
+        if (tab) tab.click()
+        await sleep(900)
+        // 优先右键**嵌套行**（depth>0）：顶层行不会经过子节点递归的事件转发，
+        // 曾经因此漏掉“只有顶层行能定位”的 bug。
+        // 必须排除“已删除行”（D）：它本来就不该能定位，选中它会把“没反应”误报成回归。
+        const notDeleted = (r) => !/(^|\s)D(\s|$)/.test(((r.querySelector('.status-badge') || {}).textContent) || '')
+        let row = Array.from(document.querySelectorAll('.tree-row')).find(r => Number(r.dataset.depth || 0) > 0 && notDeleted(r))
+        if (!row) {
+          const dirRow = Array.from(document.querySelectorAll('.tree-row')).find(r => r.querySelector('button[aria-expanded]'))
+          if (dirRow) {
+            dirRow.querySelector('button[aria-expanded]').click()
+            await sleep(700)
+            row = Array.from(document.querySelectorAll('.tree-row')).find(r => Number(r.dataset.depth || 0) > 0 && notDeleted(r))
+          }
+        }
+        if (!row) row = Array.from(document.querySelectorAll('.tree-row')).find(notDeleted)
+        if (!row) return 'no-row'
+        window.__revealTarget = (row.dataset.path || '').split(/[\\\\/]/).filter(Boolean).pop() || ''
+        const r = row.getBoundingClientRect()
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 8 }))
+        await sleep(300)
+        return document.querySelector('[role="menu"]') ? 'ok' : 'no-menu'
+      })()`,
+      expect: [{ selector: '[role="menu"]' }],
+      assertScript: `(async () => {
+        const problems = []
+        const items = Array.from(document.querySelectorAll('[role="menuitem"]')).map(el => (el.textContent || '').trim())
+        // 文件树当前状态（此步为 Git 变更视图，但断言的是“路径类动作存在”）
+        const expectPaths = ['复制相对路径', '复制绝对路径']
+        for (const label of expectPaths) {
+          if (!items.some(t => t.includes(label))) problems.push('右键菜单缺少「' + label + '」（现有：' + items.join(' / ') + '）')
+        }
+        // 文件=「显示」、目录=「打开」，两种措辞都要认
+        if (!items.some(t => t.includes('在资源管理器中'))) {
+          problems.push('右键菜单缺少「在资源管理器中…」（现有：' + items.join(' / ') + '）')
+        }
+        const hit = items.find(t => t.includes('在文件树中定位'))
+        if (!hit) { problems.push('右键菜单没有「在文件树中定位」（现有：' + items.join(' / ') + '）'); return problems }
+        const el = Array.from(document.querySelectorAll('[role="menuitem"]')).find(x => (x.textContent || '').includes('在文件树中定位'))
+        el.click()
+        await new Promise(r => setTimeout(r, 1200))
+        const active = document.querySelector('.view-btn.active')
+        if (!active || !active.textContent.includes('文件树')) problems.push('点击后没有切到文件树（当前：' + (active ? active.textContent : '?') + '）')
+        // 契约（2026-11-24 变更）：定位与**鼠标单击该行完全一致** —— 聚焦 + 选中（替换选区）。
+        // 因此断言“焦点在目标行”且“目标行被选中”。
+        const target = (window.__revealTarget || '').toLowerCase()
+        const focusedRow = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.ftn-row') : null
+        const focusedPath = focusedRow ? (focusedRow.dataset.path || '').toLowerCase() : ''
+        // 不再用“类名存在”当豁免：类名哪怕样式没生效也会存在（曾因此放过“高亮根本不显示”）。
+        // 只认**焦点落在目标行**这一条可见、可验证的事实。
+        if (!focusedPath) {
+          problems.push('点击后焦点不在任何文件树行上（没有定位）')
+        } else if (target && !focusedPath.endsWith(target)) {
+          problems.push('聚焦的不是目标行：期望以 ' + target + ' 结尾，实际 ' + focusedPath)
+        }
+        const selected = Array.from(document.querySelectorAll('.ftn-row.selected')).map(r => (r.dataset.path || '').toLowerCase())
+        if (target && !selected.some(p => p.endsWith(target))) {
+          problems.push('定位后目标行没有被选中（与单击该行的行为不一致；实际选中：' + selected.slice(0, 3).join(' | ') + '）')
+        }
+        return problems
+      })()`
     },
     {
       id: 'shot-filetree',
@@ -1113,10 +1298,17 @@ function buildWalker() {
         if (pathBtn.disabled) { problems.push('本项目内的文件却不可定位（按钮被禁用）'); return problems }
         pathBtn.click()
         await new Promise(r => setTimeout(r, 1200))
-        // 不写带反斜杠的正则（模板字符串里两层转义很容易写错）：只看首尾片段
+        // 契约（2026-11-23）：定位只聚焦+高亮，**不改变上传选区**（避免 Ctrl+X 被装弹）。
+        // 不写带反斜杠的正则（模板字符串里两层转义很容易写错）：只看首尾片段。
+        const focusRow = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.ftn-row') : null
+        const focusedPath = focusRow ? (focusRow.dataset.path || '').toLowerCase() : ''
+        if (!(focusedPath.includes('docs') && focusedPath.endsWith('guide.md'))) {
+          problems.push('点击后焦点不在 docs/guide.md（实际：' + (focusedPath || '(无)') + '）')
+        }
+        // 定位与单击该行一致：目标行必须被选中
         const selected = Array.from(document.querySelectorAll('.ftn-row.selected')).map(r => (r.dataset.path || '').toLowerCase())
         if (!selected.some(p => p.includes('docs') && p.endsWith('guide.md'))) {
-          problems.push('点击后文件树没有选中 docs/guide.md（实际选中：' + selected.join(' | ').slice(0, 120) + '）')
+          problems.push('定位后没有选中 docs/guide.md（与单击该行的行为不一致）')
         }
         const docsRow = Array.from(document.querySelectorAll('.ftn-row')).find(r => (r.dataset.path || '').toLowerCase().endsWith('docs'))
         if (!docsRow || docsRow.getAttribute('aria-expanded') !== 'true') {

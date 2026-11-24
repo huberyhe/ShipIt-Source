@@ -21,3 +21,17 @@ export interface ChangeTreeNode {
     kind?: ChangeStatus
   } | null
 }
+
+/**
+ * 仓库分组行的展示元数据（多仓库项目里每个仓库一行）。
+ *
+ * 为什么单独定义：树的节点只描述目录/文件，仓库信息不该塞进 `ChangeTreeNode`；
+ * 而且它由视图计算、节点消费，寄在 `.vue` 里的内联类型在 SFC 中写两遍会漂（已经漂过一次）。
+ */
+export interface RepoRowMeta {
+  branch?: string
+  error?: string
+  fileCount: number
+  /** 仓库根在本机的绝对路径（“在资源管理器中显示”/复制绝对路径用） */
+  repoPath?: string
+}

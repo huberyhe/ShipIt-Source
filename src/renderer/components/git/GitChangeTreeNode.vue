@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { File, Folder, FolderOpen, ChevronRight, ChevronDown, FileCode, Wrench, Server } from 'lucide-vue-next'
+import { File, Folder, FolderOpen, ChevronRight, ChevronDown } from 'lucide-vue-next'
 import ContextMenu from '../common/ContextMenu.vue'
 import ServerTargetMenu from '../common/ServerTargetMenu.vue'
 import TreeRow from '../common/TreeRow.vue'
@@ -8,9 +8,12 @@ import StatusBadge from '../common/StatusBadge.vue'
 import MetaChip from '../common/MetaChip.vue'
 import InlineNote from '../common/InlineNote.vue'
 import type { ContextMenuItem } from '../../types/context-menu'
-import type { ChangeTreeNode } from '../../types/git'
+import type { ChangeTreeNode, RepoRowMeta } from '../../types/git'
 import { useServerMenu } from '../../composables/useServerMenu'
 import { shortcutLabel } from '../../utils/shortcuts'
+import { buildTreeMenuItems, withDirSuffix } from '../../utils/context-actions'
+import { joinProjectPath } from '../../utils/reveal-path'
+import { useProjectStore } from '../../stores/project'
 import { resolveSelectionMode } from '../../utils/selection'
 
 export type { ChangeTreeNode }
@@ -26,7 +29,7 @@ const props = defineProps<{
    * 仓库分组行的附加信息（key 是仓库节点的 path）。
    * 单独用一份映射而不是往 `ChangeTreeNode` 上加字段：树结构只描述目录/文件。
    */
-  repoMeta?: Record<string, { branch?: string; error?: string; fileCount: number }>
+  repoMeta?: Record<string, RepoRowMeta>
 }>()
 
 /** 本行是否是仓库分组行（元数据全展开成字符串，模板里不需要再判空） */
@@ -40,6 +43,8 @@ const repoInfo = computed(() => {
   }
 })
 
+const projectStore = useProjectStore()
+
 const emit = defineEmits<{
   toggleDir: [path: string]
   deployFile: [path: string, targetId?: string]
@@ -47,6 +52,8 @@ const emit = defineEmits<{
   /** 快速上传：由视图决定「作用于整个选区」 */
   quickDeploy: [node: ChangeTreeNode, targetId?: string]
   showDiff: [path: string]
+  /** 在文件树里定位（项目相对路径；由视图拼成绝对路径并切视图） */
+  revealInTree: [path: string]
   select: [node: ChangeTreeNode, pos?: { x: number; y: number }, mode?: 'replace' | 'toggle' | 'range']
   /** 键盘导航：按路径选中（视图用节点索引还原） */
   selectPath: [path: string]
@@ -62,10 +69,9 @@ function onRowClick(e: MouseEvent) {
   emit('select', props.node, { x: e.clientX, y: e.clientY }, resolveSelectionMode(e))
 }
 
-/** 双击文件 = 查看差异（已删除的文件没有本地内容，跳过） */
+/** 双击文件 = 查看差异（已删除文件同样可以：git diff HEAD 会显示被删的内容） */
 function onRowDblClick(): void {
   if (props.node.isDirectory || !props.node.change) return
-  if (props.node.change.status === 'deleted') return
   emit('showDiff', props.node.path)
 }
 
@@ -86,42 +92,42 @@ function onContextMenu(e: MouseEvent) {
   if (!(props.selectedPaths ?? []).includes(props.node.path)) {
     emit('select', props.node, { x, y })
   }
-  const items: ContextMenuItem[] = []
-
-  if (props.node.isDirectory) {
-    items.push({
-      label: '上传所选',
-      icon: Wrench,
-      shortcut: shortcutLabel('uploadSelection'),
-      action: () => emit('quickDeploy', props.node)
-    })
-    items.push({
-      label: '上传到',
-      icon: Server,
-      shortcut: shortcutLabel('uploadTo'),
-      action: () => openServerMenu(x, y)
-    })
-  } else if (props.node.change) {
-    items.push({
-      label: '上传所选',
-      icon: Wrench,
-      shortcut: shortcutLabel('uploadSelection'),
-      action: () => emit('quickDeploy', props.node)
-    })
-    items.push({
-      label: '上传到',
-      icon: Server,
-      shortcut: shortcutLabel('uploadTo'),
-      action: () => openServerMenu(x, y)
-    })
-    if (props.node.change.status !== 'deleted') {
-      items.push({
-        label: '查看差异',
-        icon: FileCode,
-        action: () => emit('showDiff', props.node.path)
-      })
+  // 菜单项统一由 buildTreeMenuItems 生成（与文件树同一套顺序/分组/措辞）；
+  // 不支持的动作置灰而不是隐藏 —— 两个视图的菜单结构因此完全一致。
+  const isDeleted = props.node.change?.status === 'deleted'
+  const isFileRow = !!props.node.change
+  const isProjectRootRow = repoInfo.value.isRepo && !props.node.path.replace(/[/\\\\]+$/, '')
+  const isDir = props.node.isDirectory
+  const rawPath = props.node.path.replace(/[/\\\\]+$/, '')
+  // 仓库分组行 '/' 代表项目根：用 repoPath 兜底，否则路径类动作只能报“路径无效”
+  const repoPath = props.repoMeta?.[props.node.path]?.repoPath ?? ''
+  const absBase = rawPath || repoPath
+  const root = projectStore.projectPath ?? ''
+  const relativePath = withDirSuffix(rawPath || './', isDir)
+  const absolutePath = withDirSuffix(
+    absBase && /^[A-Za-z]:[\\/]|^\//.test(absBase)
+      ? absBase
+      : absBase && root
+        ? joinProjectPath(root, absBase)
+        : '',
+    isDir
+  )
+  const items = buildTreeMenuItems('gitchanges', {
+    canUpload: !isDeleted,
+    // 已删除的文件也能看差异：`git diff HEAD -- <path>` 会给出“内容被删”的 hunks
+    canDiff: isFileRow,
+    // 已删除的文件在树里不存在：定位必然失败，所以也置灰（不能只排项目根行）
+    canReveal: !isProjectRootRow && !isDeleted,
+    relativePath,
+    absolutePath,
+    deleted: isDeleted,
+    actions: {
+      uploadSelection: () => emit('quickDeploy', props.node),
+      uploadTo: () => openServerMenu(x, y),
+      showDiff: () => emit('showDiff', props.node.path),
+      revealInTree: () => emit('revealInTree', props.node.path)
     }
-  }
+  })
 
   if (items.length === 0) return
   menu.value = { x, y, items }
@@ -241,6 +247,7 @@ function dirStatsTitle(n: ChangeTreeNode): string {
       @deploy-file="(p, t) => emit('deployFile', p, t)"
       @deploy-dir="(n, t) => emit('deployDir', n, t)"
       @show-diff="emit('showDiff', $event)"
+      @reveal-in-tree="emit('revealInTree', $event)"
       @quick-deploy="(n, t) => emit('quickDeploy', n, t)"
       @select-path="emit('selectPath', $event)"
       @select-all-visible="emit('selectAllVisible')"
@@ -312,7 +319,15 @@ function dirStatsTitle(n: ChangeTreeNode): string {
 .expand-icon:hover { color: var(--fg); }
 
 .node-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node-name.node-name.node-name.node-name.status-deleted { color: var(--red); text-decoration: line-through; }
+/* 已删除文件名：`--red` 在浅色底上偏深（带删除线后仍只有 4.35:1 的边缘值），
+   改用 `--red-text`；删除线保留（它是“已删除”的第二重信号） */
+.node-name.node-name.node-name.node-name.status-deleted { color: var(--red-text); text-decoration: line-through; }
+
+/* 选中行里的“已删除”色：选中底是浅蓝，`--red-text` 只有 4.35:1 → 用深一档 */
+.theme-light .tree-row.selected .node-name.status-deleted,
+.theme-light .tree-row.selected .status-badge.status-deleted {
+  color: var(--red-text-strong);
+}
 
 /* 目录统计贴行尾（长目录名下不再紧贴名称），左侧留最小间距便于扫读 */
 .dir-badge { font-size: 11px; color: var(--fg2); white-space: nowrap; margin-left: auto; padding-left: 16px; }

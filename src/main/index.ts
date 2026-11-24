@@ -1,5 +1,5 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, dialog, Menu, nativeTheme, shell } from 'electron'
-import { join, dirname } from 'path'
+import { join, dirname, isAbsolute } from 'path'
 import { networkInterfaces } from 'os'
 import { promises as fsPromises, existsSync, mkdirSync, readFileSync } from 'fs'
 import { ConfigStore } from './services/config-store'
@@ -75,6 +75,7 @@ import { createStatusMirror } from './status-mirror'
 import type { ServerHost } from './server-host'
 import { queueTextOf } from '../shared/queue-text'
 import { deployTargetSignature } from '../shared/deploy-signature'
+import { isPathWithinRoots } from '../shared/allowed-roots'
 import type { ServerConfig } from '../shared/types'
 
 /**
@@ -689,6 +690,40 @@ function registerIpcHandlers() {
    * 不校验就相当于把“可打开任意 URL”的能力交给页面（渲染层一旦被注入就是任意协议拉起）。
    */
   // 目前只有 GitHub releases 需要从应用内打开；不留 npm 主机（暂时用不上，少一个可被拉起的域名）
+  /**
+   * 在资源管理器中定位一个**本地**路径（仅桌面 UI 可达）。
+   *
+   * 边界：只接受绝对路径；文件走 `showItemInFolder`（高亮该文件），
+   * 目录走 `openPath`（直接打开）。不存在时如实报错，不默默无动作。
+   */
+  ipcMain.handle(IpcChannels.APP_REVEAL_IN_EXPLORER, async (_event, rawPath: unknown) => {
+    const target = String(rawPath ?? '')
+    // 拒绝 UNC（\\host\share）：stat 会发起 SMB 连接（可能带 NTLM 凭据），且无超时可等
+    if (!target || !isAbsolute(target) || target.startsWith('\\\\') || target.startsWith('//')) {
+      throw new Error('路径无效')
+    }
+    /**
+     * 作用域限制：只允许“用户当前打开的项目”内的路径。
+     * 否则渲染层可以把主进程当作任意本地路径的存在性探测器（stat），
+     * 也能用它打开项目外的任意目录 —— 与本应用“只操作选中项目”的边界不一致。
+     */
+    const openProjects = windowEntries()
+      .map((entry) => entry.projectPath)
+      .filter((path): path is string => !!path)
+    if (!isPathWithinRoots(target, openProjects)) throw new Error('路径无效')
+
+    const stats = await fsPromises.stat(target).catch(() => null)
+    // 不把路径回显给用户（可能很长，且提示里带绝对路径没有意义）
+    if (!stats) throw new Error('路径不存在')
+    if (stats.isDirectory()) {
+      const error = await shell.openPath(target)
+      if (error) throw new Error(error)
+    } else {
+      shell.showItemInFolder(target)
+    }
+    return null
+  })
+
   const OPEN_EXTERNAL_HOSTS = new Set(['github.com'])
   ipcMain.handle(IpcChannels.APP_OPEN_EXTERNAL, async (_event, rawUrl: unknown) => {
     let parsed: URL

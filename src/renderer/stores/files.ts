@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { reduceSelection } from '../utils/selection'
-import { pathKey } from '../utils/reveal-path'
+import { nameKey, pathKey, relativeSegments } from '../utils/reveal-path'
 import { ref } from 'vue'
 import { reportError } from '../utils/report-error'
 import { toastError } from '../utils/toast'
@@ -191,8 +191,9 @@ export const useFilesStore = defineStore('files', () => {
         treeRoot.value = rootPath
         clearExpandedDirs()
         clearDirChildren()
-        // 上个项目的定位请求对新项目无意义（会落到一棵不相干的树上）
+        // 上个项目的定位请求/落点标记对新项目无意义（会落到一棵不相干的树上）
         pendingReveal.value = null
+
       }
       fileTree.value = tree
       treeUpdatedAt.value = new Date()
@@ -212,6 +213,38 @@ export const useFilesStore = defineStore('files', () => {
       reportError('读取目录失败', error)
       return []
     }
+  }
+
+  /**
+   * 在文件树里**解析**一个目标路径（逐段下钻，必要时读目录）—— 只读，不改展开态。
+   *
+   * 为什么要先解析再跳：定位应当“命中才跳”。把用户带过去、却落在祖先目录上，
+   * 等于静默替换了他的意图（以为是目标，其实是上一级）。现在由调用方先问一句，
+   * 未命中/部分命中就留在当前视图并提示。
+   *
+   * 返回：`null` = 一段都没命中；`exact: false` = 命中了前缀但目标本身不在树里。
+   */
+  async function resolveTreePath(
+    rootPath: string,
+    absPath: string
+  ): Promise<{ path: string; exact: boolean } | null> {
+    const root = String(rootPath ?? '')
+    const target = String(absPath ?? '')
+    if (!root || !target) return null
+    const segments = relativeSegments(root, target)
+    // 目标是项目根本身：没有对应行，但算“可定位”（调用方只切视图）
+    if (segments.length === 0) return pathKey(target) === pathKey(root) ? { path: root, exact: true } : null
+    let entries: FileEntry[] = fileTree.value?.children ?? []
+    let resolved = ''
+    for (const segment of segments) {
+      const key = nameKey(segment, root)
+      const hit = entries.find((entry) => nameKey(entry.name, root) === key)
+      if (!hit) return resolved ? { path: resolved, exact: false } : null
+      resolved = hit.path
+      if (!hit.isDirectory) break
+      entries = await expandDirectory(hit.path)
+    }
+    return { path: resolved, exact: true }
   }
 
   function toggleFileSelection(filePath: string) {
@@ -255,9 +288,12 @@ export const useFilesStore = defineStore('files', () => {
     setDirChildren,
     clearDirChildren,
     pendingReveal,
+
+
     requestRevealInTree,
     takeRevealRequest,
     expandDirectory,
+    resolveTreePath,
     toggleFileSelection,
     clearSelection
   }

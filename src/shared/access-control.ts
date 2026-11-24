@@ -21,6 +21,9 @@ export const UI_ONLY_IPC_CHANNELS = [
   'dialog:open-file',
   'settings:open',
   'app:action',
+  // 两个“交给系统”的纯 UI 能力：打开外部链接、在资源管理器里显示
+  'app:open-external',
+  'app:reveal-in-explorer',
   'window:get-state',
   'window:close-self',
   'window:list',

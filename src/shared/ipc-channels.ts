@@ -110,6 +110,8 @@ export const IpcChannels = {
   SETTINGS_READY: 'settings:ready',
   /** 用系统浏览器打开外部链接（仅限白名单域名 + https） */
   APP_OPEN_EXTERNAL: 'app:open-external',
+  /** 在系统资源管理器中定位本地路径（仅桌面 UI；无 HTTP 对应物） */
+  APP_REVEAL_IN_EXPLORER: 'app:reveal-in-explorer',
 
   // 菜单同步（渲染进程 → 主进程，单向）
   MENU_SYNC_STATE: 'menu:sync-state',

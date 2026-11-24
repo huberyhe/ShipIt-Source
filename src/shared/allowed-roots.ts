@@ -22,6 +22,29 @@ function detectPlatform(): string {
   return 'unknown'
 }
 
+/**
+ * 判断目标是否在允许根之内（供“打开资源管理器”等桌面能力做作用域校验）。
+ *
+ * 口径与 `normalizeAllowedRoots` 一致：统一正斜杠、去尾分隔符、Windows 忽略大小写。
+ * 只做**词法**判断（不解析符号链接）：这里的目的不是防绕，而是确保界面只能
+ * 打开用户已经打开的项目内的路径，避免把主进程当成任意本地路径探测器。
+ */
+export function isPathWithinRoots(target: string, roots: readonly string[], platform?: string): boolean {
+  const os = platform ?? detectPlatform()
+  const key = (value: string): string => {
+    const slashed = String(value ?? '').trim().replace(/\\/g, '/')
+    const normalized = /^\/+$/.test(slashed) ? '/' : slashed.replace(/\/+$/, '')
+    return os === 'win32' ? normalized.toLowerCase() : normalized
+  }
+  const wanted = key(target)
+  if (!wanted) return false
+  return roots.some((root) => {
+    const base = key(root)
+    if (!base) return false
+    return wanted === base || wanted.startsWith(base === '/' ? '/' : `${base}/`)
+  })
+}
+
 export function normalizeAllowedRoots(input: unknown, platform?: string): string[] {
   const os = platform ?? detectPlatform()
   if (!Array.isArray(input)) return []

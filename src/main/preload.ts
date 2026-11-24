@@ -146,6 +146,8 @@ contextBridge.exposeInMainWorld('deployApi', {
   removeTarget: (id: string) => ipcRenderer.invoke(IpcChannels.TARGET_REMOVE, id),
   /** 用系统浏览器打开外部链接（主进程会校验 https + 白名单域名） */
   openExternal: (url: string) => ipcRenderer.invoke(IpcChannels.APP_OPEN_EXTERNAL, url),
+  /** 在系统资源管理器中定位本地路径（文件=高亮，目录=打开） */
+  revealInExplorer: (absPath: string) => ipcRenderer.invoke(IpcChannels.APP_REVEAL_IN_EXPLORER, absPath),
   reorderTargets: (ids: string[]) => ipcRenderer.invoke(IpcChannels.TARGET_REORDER, ids),
   addMapping: (targetId: string, mapping: any) => ipcRenderer.invoke(IpcChannels.MAPPING_ADD, targetId, mapping),
   updateMapping: (targetId: string, mappingId: string, updates: any) =>

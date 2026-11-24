@@ -19,7 +19,7 @@ import { useDeployHotkeys } from '../../composables/useDeployHotkeys'
 import { isEscapeKey, isSelectAllKey, parentRowOf, rowPaths, visibleRows } from '../../utils/tree-keyboard'
 import { isOnRow, leaveZoneBackward, tabIntoZoneControls } from '../../utils/focus-zone'
 import { toastError } from '../../utils/toast'
-import { parentDirsOf, pathKey } from '../../utils/reveal-path'
+import { nameKey, pathKey, relativeSegments } from '../../utils/reveal-path'
 import { shouldCollapseOnSpace } from '../../utils/selection'
 import { useServerMenu } from '../../composables/useServerMenu'
 import { useContentKeyFallback } from '../../composables/useContentKeyFallback'
@@ -285,23 +285,61 @@ function findRowByPath(targetPath: string): HTMLElement | null {
 async function revealPath(targetPath: string): Promise<void> {
   const root = projectStore.projectPath
   if (!root) return
-  for (const dir of parentDirsOf(root, targetPath)) {
-    await filesStore.expandDirectory(dir)
-    filesStore.setDirExpanded(dir, true)
+  // 项目根本身不是一行：滚到顶部并聚焦**首行**。
+  // 不能只 focus 容器：onContentFocus 会把它转给“上次记住的行”，看起来像跳错了地方。
+  if (pathKey(targetPath) === pathKey(root)) {
+    await nextTick()
+    const list = zoneEl.value?.querySelector<HTMLElement>('.file-list')
+    if (list) list.scrollTop = 0
+    zoneEl.value?.querySelector<HTMLElement>('.ftn-row')?.focus()
+    return
+  }
+  /**
+   * **按树实际子项逐级下钻**，不拼路径字符串。
+   *
+   * 外部来源（Git 变更 / 上传日志）只能给出相对路径，而树里行路径来自 `path.join`，
+   * 两者在分隔符、大小写、甚至 8.3 短名上都可能不一致 —— 精确比字符串就会“明明有却找不到”。
+   * 这里改用**名字（basename）**逐层匹配当前层的真实子项，并直接拿命中项自己的 path 去展开，
+   * 天然与屏幕上渲染的行一致。
+   *
+   * 中途断了（目录被忽略 / 已删除）：停在**已命中的最深层**，定位到那里，而不是报错。
+   */
+  let entries: Array<{ name: string; path: string; isDirectory: boolean }> = filesStore.fileTree?.children ?? []
+  let resolved = ''
+  for (const segment of relativeSegments(root, targetPath)) {
+    // 名字比较按项目形态归一（Windows 忽略大小写）：git 与 readdir 的大小写可能不同
+    const key = nameKey(segment, root)
+    const hit = entries.find((entry) => nameKey(entry.name, root) === key)
+    if (!hit) break
+    resolved = hit.path
+    if (!hit.isDirectory) break
+    await filesStore.expandDirectory(hit.path)
+    filesStore.setDirExpanded(hit.path, true)
+    await nextTick()
+    entries = filesStore.getDirChildren(hit.path) ?? []
+  }
+  // 文案带上目标名：只说“没有这个位置”用户不知道是哪一个没找到
+  if (!resolved) {
+    toastError('无法在文件树中定位，文件不存在')
+    return
   }
   await nextTick()
-  const row = findRowByPath(targetPath)
+  const row = findRowByPath(resolved)
   if (!row) {
-    // 点到被忽略的目录（dist / node_modules 等）或文件已被删除：说清原因，别让点击像没反应
-    toastError('文件树里没有这个文件（可能位于不展示的目录，或已被删除）')
+    toastError('无法在文件树中定位，文件不存在')
     return
   }
   row.scrollIntoView({ block: 'center' })
+  /**
+   * 落点与**鼠标单击该行完全一致**：聚焦 + 选中（替换选区）。
+   *
+   * 先自造过“虚线框”，也试过只聚焦不选中 —— 都会多出一种“当前行”语义，
+   * 用户还得区分“这个蓝底能不能 Ctrl+X”。现在统一走点击那条路径，只有一种含义。
+   * 选中用 `row.dataset.path`（命中项自己的路径），不做路径字符串拼接。
+   */
   row.focus()
-  // 选中而不只是聚焦：程序聚焦不会亮 :focus-visible，蓝底才能让人一眼看出“跳到哪了”。
-  // 但**不覆盖用户已有的多选**：日志里瞥一眼某个文件，不应该让“已选 5 项准备上传”静默变 1 项。
   const actual = row.dataset.path
-  if (actual && filesStore.deploySelection.length <= 1) filesStore.selectDeployPath(actual)
+  if (actual) filesStore.selectDeployPath(actual)
 }
 
 /** 消费一次待定位请求（取走即清空，重复调用不会重放） */
@@ -387,7 +425,9 @@ const selectionText = computed(() => {
 </script>
 
 <template>
-  <div ref="zoneEl" class="filetree-view" data-focus-zone tabindex="0" @keydown="onContentKeydown" @focusin="onContentFocus">
+  <!-- 鼠标点击也撤掉落点标记：否则点完别处后旧虚线框会一直挂着 -->
+  <div ref="zoneEl" class="filetree-view" data-focus-zone tabindex="0"
+    @keydown="onContentKeydown" @focusin="onContentFocus">
     <ViewHeader title="文件树">
       <template #meta>
         <span class="file-count" v-if="filesStore.fileTree" :title="`已加载 ${loadedFiles} 个文件、${loadedDirs} 个目录`">{{ loadedFiles }} 文件 · {{ loadedDirs }} 目录</span>
@@ -431,6 +471,10 @@ const selectionText = computed(() => {
 <style scoped>
 /* 焦点容器本身不画外框：焦点会立即交给首行（否则会出现一条蓝色竖线） */
 .filetree-view:focus-visible { outline: none; }
+/*
+ * 定位落点直接复用行的焦点样式（由 TreeRow 的 `:focus` 提供：上下 1px 描边）。
+ * 以前自造过虚线框，结果三种“当前行”视觉并存（悬停/选中/定位），反而把人弄混。
+ */
 .filetree-view { display: flex; flex-direction: column; height: 100%; }
 .file-count { color: var(--fg2); font-size: 11px; }
 /* 选区规模占了"剩余宽度"并右对齐：出现/消失都不移动左侧计数与右侧按钮（防抖动） */

@@ -19,6 +19,7 @@ colors:
   on-accent: "#ffffff"
   input-bg: "#3c3c3c"
   row-selected-bg: "#0e639c"
+  menu-current-bg: "#16558a"
   row-selected-fg: "#ffffff"
   status-bar: "#0067b8"
   green: "#4ec9b0"

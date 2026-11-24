@@ -400,12 +400,17 @@ async function loadProjectData(path: string) {
   --z-toast: 3000;
   /* 列表选中态：深色主题保持实色强调底 + 白字（浅色底会让 --red/--green 掉到 AA 以下） */
   --row-selected-bg: #0e639c; --row-selected-fg: #ffffff;
+  /* 菜单/下拉“当前项”底色：深色下用 `--accent3`(#094771) 在菜单底 #2d2d30 上太接近，
+     单独提亮一档，让键盘焦点/悬停一眼可辨（与列表选中态区分：这是“当前项”不是“已选”） */
+  --menu-current-bg: #16558a;
   --green: #4ec9b0; --green-bg: #1a3a1a;
   --yellow: #e2b714; --yellow-bg: #332b00;
   /* accent 作**文字**色时的变体（深色下沿用 --yellow 即可） */
   --yellow-text: #e2b714;
   /* --red-bg2 压深：--red 文字压其上满足 AA（原 #5a1d1d 仅 3.59） */
   --red: #f44747; --red-bg: #3a1a1a; --red-bg2: #3a1010; --on-danger: #000000;
+  /* 深色下选中行是实色蓝底，`--red-text` 已够亮；这里给同值保持 token 齐全 */
+  --red-text-strong: #ff8a80;
   /* 错误态**文字**变体：--red 作 12px 文字在中性底上只有 3.8:1 */
   --red-text: #ff8a80;
   --blue: #569cd6; --blue-bg: #142c47;   /* 压深：作为 code 文字底色时需满足 AA（#569cd6 on #1a3a5c 仅 3.95） */
@@ -432,6 +437,8 @@ async function loadProjectData(path: string) {
   /* 浅色主题用浅蓝底 + 正常文字色（语义色仍可读） */
   /* 选中：浅色下必须比悬停（--bg2 #f3f3f3）强一截，否则“Ctrl+X 会发哪几个”看不出来 */
   --row-selected-bg: #cfe4fb; --row-selected-fg: #1f1f1f;
+  /* 浅色下 `--accent3`(#e5f0fc) 太浅，肉眼几乎看不出当前项；压深到与列表选中同强度家族 */
+  --menu-current-bg: #a9d2f8;
   --green: #0b6e4f; --green-bg: #e6f7ee;
   --yellow: #8a6d00; --yellow-bg: #fff8e5;
   /* 压深：#8a6d00 作为 11px 文字压在 --bg2 上仅 4.26:1 */
@@ -439,6 +446,8 @@ async function loadProjectData(path: string) {
   /* --red-bg2 提亮：--red 文字压其上满足 AA（原 #fdd 仅 4.49） */
   --red: #c42b1c; --red-bg: #ffe8e6; --red-bg2: #ffe0dc; --on-danger: #ffffff;
   --red-text: #c42b1c;
+  /* 深一档的红：压在“选中行浅蓝底”(#cfe4fb) 上时 `--red-text` 只有 4.35:1 */
+  --red-text-strong: #9e2116;
   --blue: #1a6dad; --blue-bg: #e5f2fb;
   /* 与深色主题同一色相（紫兰），压深以满足 12px 文字在浅底上的 AA */
   --status-renamed: #6a4fa3;
@@ -486,7 +495,8 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.55; }
 .status-added { color: var(--green); }
 /* 未跟踪不再与“新增”同色（两者原来都是 --green，只能靠字母区分） */
 .status-untracked { color: var(--blue); }
-.status-deleted { color: var(--red); }
+/* 已删除状态：11px 文字用 `--red-text`（`--red` 压在浅色选中底上只有 4.35:1） */
+.status-deleted { color: var(--red-text); }
 .status-renamed { color: var(--status-renamed); }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -533,8 +543,10 @@ input::placeholder, textarea::placeholder { color: var(--fg2); opacity: 1; }
 .loading-overlay > .progress-track,
 .loading-overlay [role="progressbar"] { position: absolute; top: 0; left: 0; right: 0; }
 
+/* 加载遮罩上的提示：底色是半透明混合（遮罩并非纯 --bg），
+   `--fg2` 压上去在浅色主题下不足 AA；用主文字色保底 */
 .loading-hint {
-  color: var(--fg2); font-size: 12px; letter-spacing: 0.02em;
+  color: var(--fg); font-size: 12px; letter-spacing: 0.02em;
 }
 
 /* 窗口数量提示（D-5） */

@@ -59,31 +59,36 @@ export function joinProjectPath(root: string, relativePath: string): string {
 }
 
 /**
- * 目标文件的各级父目录（自上而下，不含文件本身），用于逐级展开文件树。
+ * 单个名称的比较键：Windows 项目下不区分大小写。
  *
- * 保留**原始大小写**：树里已展开目录的键来自 `path.join` 的结果，
- * 若是拿小写化的比较键去置展开态，节点会因为键不匹配而"展开了却看不见"。
+ * 不能直接用 `pathKey(name)`：它按“路径形态”判断是否 Windows 风格，而裸名字（没有盘符）
+ * 永远会被当成 POSIX → 变成大小写敏感。git 记录的 `Ext_Plugins` 与 readdir 的 `ext_plugins`
+ * 在 Windows 上是同一个目录，尺寸不一致就会“明明有却找不到”。
  */
-export function parentDirsOf(root: string, absPath: string): string[] {
+export function nameKey(name: string, root: string): string {
+  const value = String(name ?? '')
+  const windows = /^[A-Za-z]:[\\/]/.test(root) || String(root ?? '').startsWith('\\\\')
+  return windows ? value.toLowerCase() : value
+}
+
+/**
+ * 目标相对项目根的**段列表**（用于按树实际子项逐级下钻）。
+ *
+ * 为什么不用字符串匹配：树里的行路径来自 `path.join`（可能带 8.3 短名、大小写不同），
+ * 而外部来源（Git 变更、上传日志）给的只是相对路径。按段名逐级匹配才能和“屏幕上真实存在的行”对齐。
+ */
+export function relativeSegments(root: string, absPath: string): string[] {
   const base = normalizeTreePath(root)
   const target = normalizeTreePath(absPath)
   if (!base || !target) return []
   const sep = isWindowsStyle(base) ? '\\' : '/'
   const head = base.replace(/[\\/]+$/, '')
   const prefix = head === '' ? sep : `${head}${sep}`
-  // 只在项目内逐级展开：越界路径（理论上游不会出现）不碰
   if (!pathKey(target).startsWith(pathKey(prefix))) return []
-  const parts = target
+  return target
     .slice(prefix.length)
     .split(/[\\/]+/)
     .filter(Boolean)
-  const dirs: string[] = []
-  let current = head
-  for (let i = 0; i < parts.length - 1; i++) {
-    current = `${current}${sep}${parts[i]}`
-    dirs.push(current)
-  }
-  return dirs
 }
 
 /** 日志文件行的来源信息（只读，字段来源见 DeployLogEntry/DeployDetail） */

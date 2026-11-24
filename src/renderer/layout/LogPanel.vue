@@ -208,16 +208,23 @@ function filePathTitle(log: DeployLogEntry, detail: DeployDetail): string {
 }
 
 /** 点击文件行：切到文件树并交给它展开父目录、选中该行（在那边才拿得到行节点） */
-function revealFile(log: DeployLogEntry, detail: DeployDetail): void {
+async function revealFile(log: DeployLogEntry, detail: DeployDetail): Promise<void> {
   const target = revealPathOf(log, detail)
   if (!target) {
     // 不用 disabled 属性：它在 Chromium 下不派发 click、也不弹 title，
     // 用户只会看到“点不动也没解释”。用 aria-disabled + 点击提示把原因说清。
     if (!projectStore.projectPath) toastError('没有打开项目，无法定位')
-    else toastError('这条记录属于其他项目，无法在文件树里定位')
+    else toastError('这条记录属于其他项目，无法定位')
     return
   }
-  filesStore.requestRevealInTree(target)
+  const root = projectStore.projectPath
+  const hit = root ? await filesStore.resolveTreePath(root, target) : null
+  if (!hit?.exact) {
+    // 未命中就不跳：留在日志所在的视图并说明原因（不把用户带到别的位置）
+    toastError('无法在文件树中定位，文件不存在')
+    return
+  }
+  filesStore.requestRevealInTree(hit.path)
   uiStore.switchView('filetree')
 }
 

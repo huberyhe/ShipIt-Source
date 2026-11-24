@@ -2,7 +2,7 @@
 import { toastError } from '../../utils/toast'
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { reportError } from '../../utils/report-error'
-import { ChevronRight, ChevronDown, File, Folder, FolderOpen, Wrench, Server } from 'lucide-vue-next'
+import { ChevronRight, ChevronDown, File, Folder, FolderOpen } from 'lucide-vue-next'
 import type { FileEntry } from '../../stores/files'
 import { useFilesStore } from '../../stores/files'
 import { useDeployStore } from '../../stores/deploy'
@@ -15,6 +15,8 @@ import { useServerMenu } from '../../composables/useServerMenu'
 import { useSelectionDeploy } from '../../composables/useSelectionDeploy'
 import { resolveSelectionMode } from '../../utils/selection'
 import { shortcutLabel } from '../../utils/shortcuts'
+import { buildTreeMenuItems, withDirSuffix } from '../../utils/context-actions'
+import { relativeSegments } from '../../utils/reveal-path'
 
 const props = defineProps<{
   entry: FileEntry; depth: number
@@ -137,13 +139,27 @@ function onContextMenu(e: MouseEvent) {
   if (!filesStore.isDeploySelected(props.entry.path)) {
     filesStore.selectDeployEntry(props.entry)
   }
-  const items: ContextMenuItem[] = [{
-    label: '上传所选', icon: Wrench, shortcut: shortcutLabel('uploadSelection'),
-    action: () => doDeploy()
-  }, {
-    label: '上传到', icon: Server, shortcut: shortcutLabel('uploadTo'),
-    action: () => openServerMenu(x, y)
-  }]
+  const root = projectStore.projectPath ?? ''
+  const isDir = props.entry.isDirectory
+  const relative = withDirSuffix(relativeSegments(root, props.entry.path).join('/'), isDir)
+  const absolute = withDirSuffix(props.entry.path, isDir)
+  // 菜单项统一由 buildTreeMenuItems 生成：**视图内**各行结构固定；
+  // 文件树里不存在「查看差异 / 在文件树中定位」，所以菜单里就没有这两项。
+  const items = buildTreeMenuItems('filetree', {
+    canUpload: true,
+    canDiff: false,
+    canReveal: false,
+    relativePath: relative,
+    absolutePath: absolute,
+    // 文件树里本行总是存在的（已删除变更不在本视图）
+    deleted: false,
+    actions: {
+      uploadSelection: () => void doDeploy(),
+      uploadTo: () => openServerMenu(x, y),
+      showDiff: () => undefined,
+      revealInTree: () => undefined
+    }
+  })
   ctxMenu.value = { x, y, items }
 }
 

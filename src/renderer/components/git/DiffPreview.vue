@@ -88,7 +88,9 @@ function lineClass(line: string): string {
   font-size: 12px; line-height: 1.5; padding: 0 16px; white-space: pre; min-height: 18px;
 }
 .diff-line.added { background: var(--green-bg); color: var(--green); }
-.diff-line.removed { background: var(--red-bg); color: var(--red); }
+/* 删除行：`--red` 压在 `--red-bg` 上在深色主题下不足 AA；文字改用 `--red-text`
+   （底色不变，仍是“删除”语义） */
+.diff-line.removed { background: var(--red-bg); color: var(--red-text); }
 .diff-line.chunk-header { color: var(--blue); }
 .diff-line.diff-header { color: var(--yellow); font-weight: bold; }
 </style>
