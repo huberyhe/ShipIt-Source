@@ -10,6 +10,7 @@ import { useDeployStore } from './stores/deploy'
 import { useServerStore } from './stores/server'
 import AppMenuBar from './layout/AppMenuBar.vue'
 import { isTextInputTarget } from './utils/dom'
+import { rowOf } from './utils/row-target'
 import AppLayout from './layout/AppLayout.vue'
 import ProjectSelector from './components/project/ProjectSelector.vue'
 import BaseDialog from './components/common/BaseDialog.vue'
@@ -54,12 +55,12 @@ function toggleSelectionOfFocusedRow(): void {
   const active = document.activeElement as HTMLElement | null
   if (active?.closest?.('input, textarea, select, [contenteditable="true"]')) return
 
-  let row = active?.closest?.<HTMLElement>('[data-path]') ?? null
+  let row = rowOf(active)
   if (!row) {
     // 焦点可能已经不在行上（点过行内按钮被主动 blur、Ctrl+1/2/3 切视图后落在 body）：
     // 先把焦点还给当前内容区（focusin 会恢复上次的行），再派发，避免按键被“吞掉”却毫无反应
     document.querySelector<HTMLElement>('.filetree-view, .changes-view, .log-view')?.focus()
-    row = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('[data-path]') ?? null
+    row = rowOf(document.activeElement)
   }
   if (!row) return
   row.dispatchEvent(

@@ -1087,9 +1087,13 @@ function buildWalker() {
         if (tab) tab.click()
         await sleep(1200)
         // 提交列表是异步拉的：固定 sleep 后直接点会“点在空处”（深色主题下曾截到 commits=0）
-        const item = await waitFor(() => document.querySelector('.commit-item'), 10000)
-        if (item && !document.querySelector('.commit-detail')) {
-          item.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        // 展开走箭头按钮：单击行只选中不展开（多选语义，已定），点行永远出不来 .commit-detail
+        const arrow = await waitFor(() => {
+          const row = document.querySelector('.commit-item')
+          return row ? row.querySelector('.expand-icon') : null
+        }, 10000)
+        if (arrow && !document.querySelector('.commit-detail')) {
+          arrow.click()
           await waitFor(() => document.querySelector('.commit-detail'), 8000)
           await sleep(600)
         }
@@ -1126,6 +1130,64 @@ function buildWalker() {
         // 夹具提交数远少于一页（50）→ 日志已完整加载：不应再显示「加载更多」（点了也不会有变化）
         if (count > 0 && btn) problems.push('日志已完整加载（' + count + ' 条）却仍显示「加载更多」按钮')
         if (count > 0 && !text.includes('已全部加载')) problems.push('已取完时缺少「已全部加载」说明（实际：' + text + '）')
+        return problems
+      })()`
+    },
+    {
+      id: 'git-log-multiselect',
+      role: 'project',
+      label: 'Git 日志 → 多选提交（Ctrl/Shift/Space）',
+      setup: `(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+        const waitFor = async (fn, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = fn(); if (v) return v; await sleep(200) } return null }
+        // 每次运行都从“无选区”开始（上一步可能留下选中，会让“空格选中 1 条”的断言失真）
+        // Esc 必须派发到 .log-view 元素上：处理函数挂在容器，document 上的事件不会向下传。
+        document.querySelector('.log-view')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await sleep(200)
+        const tab = Array.from(document.querySelectorAll('.view-btn')).find(x=>x.textContent.includes('Git日志'))
+        if (tab) tab.click()
+        await waitFor(() => document.querySelectorAll('.commit-item').length >= 2, 15000)
+        const rows = () => Array.from(document.querySelectorAll('.commit-item'))
+        if (rows().length < 2) return 'need-two-commits'
+        const before = document.querySelectorAll('.commit-detail').length
+        const key = (el, k, extra = {}) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }))
+        // ① 空格 = 选中第 1 条（与文件树同一语义）
+        rows()[0].focus(); key(rows()[0], ' ')
+        await sleep(250)
+        window.__msAfterFirst = document.querySelectorAll('.commit-item[aria-selected="true"]').length
+        // ② ↓ 移到第 2 条，空格 = 改选到它（单选取代，不是追加）
+        key(rows()[0], 'ArrowDown')
+        await sleep(150)
+        key(rows()[1], ' ')
+        await sleep(250)
+        window.__msAfterMove = Array.from(document.querySelectorAll('.commit-item[aria-selected="true"]')).map(r => r.dataset.hash)
+        window.__msSecondHash = rows()[1].dataset.hash
+        // ③ Ctrl+空格 = 增加选中（回到第 1 条再按）
+        key(rows()[1], 'ArrowUp')
+        await sleep(150)
+        key(rows()[0], ' ', { ctrlKey: true })
+        await sleep(300)
+        window.__msDetailBefore = before
+        return 'ok'
+      })()`,
+      assertScript: `(async () => {
+        const problems = []
+        if (window.__msAfterFirst !== 1) problems.push('空格应选中 1 条（实际 ' + window.__msAfterFirst + '）')
+        const moved = window.__msAfterMove || []
+        if (!(moved.length === 1 && moved[0] === window.__msSecondHash)) {
+          problems.push('方向键换行后空格应“改选到该行”（实际选中 ' + moved.length + ' 条）')
+        }
+        const selected = document.querySelectorAll('.commit-item[aria-selected="true"]').length
+        if (selected !== 2) problems.push('Ctrl+空格应增加为 2 条（实际 ' + selected + '）')
+        const meta = document.querySelector('.selection-meta')
+        const text = (meta && meta.textContent || '').trim()
+        if (!/已选 2 条提交/.test(text)) problems.push('表头选区文案不是“已选 2 条提交”（实际：' + (text || '(空)') + '）')
+        // 多选不应展开任何提交（展开只走箭头/Enter）
+        const details = document.querySelectorAll('.commit-detail').length
+        if (details > (window.__msDetailBefore || 0)) problems.push('单击只应选中，不应展开提交（展开数 ' + details + '）')
+        // 列表容器必须声明可多选
+        const list = document.querySelector('[aria-label="提交历史"]')
+        if (!list || list.getAttribute('aria-multiselectable') !== 'true') problems.push('提交列表缺少 aria-multiselectable')
         return problems
       })()`
     },
@@ -1176,6 +1238,54 @@ function buildWalker() {
       label: '关于弹窗',
       setup: `(async () => { window.dispatchEvent(new CustomEvent('show-about')); await new Promise(r=>setTimeout(r,600)); return 'ok' })()`,
       expect: [{ selector: '.base-dialog' }],
+      // 版面约定：第一行 = 定位句（字号大于其余信息），第二行 = 版本号 + 项目主页（同行）。
+      // 审计的布局规则只看溢出/间距，看不到“谁在哪一行”、中线偏差，这里直接量几何。
+      assertScript: `(() => {
+        const problems = []
+        const tagline = document.querySelector('.tagline-line .tagline')
+        const line = document.querySelector('.version-line')
+        if (!tagline) return ['缺少第一行的定位句 .tagline']
+        if (!line) return ['缺少第二行的版本行 .version-line']
+        const btn = line.querySelector('.project-open')
+        const verNum = line.querySelector('.version-num')
+        if (!btn || !verNum) return ['版本行缺少版本号或项目主页入口']
+        // 1) 定位句的字号必须大于版本行（它才是“这是什么”的主句），且不得折行
+        const tSize = parseFloat(getComputedStyle(tagline).fontSize)
+        const vSize = parseFloat(getComputedStyle(verNum).fontSize)
+        // 三档字号约定：标题字号（定位句） > 正文字号（介绍/特性） > 小字号（版本）
+        const desc = document.querySelector('.desc')
+        const feat = document.querySelector('.feature')
+        const dSize = desc ? parseFloat(getComputedStyle(desc).fontSize) : NaN
+        const fSize = feat ? parseFloat(getComputedStyle(feat).fontSize) : NaN
+        if (!(tSize > vSize)) problems.push('定位句字号没有大于版本号（' + tSize + ' vs ' + vSize + '）')
+        if (!(tSize > dSize)) problems.push('定位句字号没有大于介绍文案（' + tSize + ' vs ' + dSize + '）')
+        if (dSize !== fSize) problems.push('介绍文案与特性列表字号不一致（' + dSize + ' vs ' + fSize + '）')
+        if (!(dSize > vSize)) problems.push('介绍文案字号没有大于版本号（' + dSize + ' vs ' + vSize + '）')
+        if (tagline.getBoundingClientRect().height > tSize * 1.4 * 1.6) problems.push('定位句被挤换行')
+        if (line.getBoundingClientRect().height > 28) problems.push('版本行被挤换行（高 ' + line.getBoundingClientRect().height.toFixed(1) + 'px）')
+        // 2) 入口必须与版本号同一行（纵坐标重叠，而不是被挤到下一行）
+        const b = btn.getBoundingClientRect()
+        const v = verNum.getBoundingClientRect()
+        if (b.top >= v.bottom || b.bottom <= v.top) problems.push('项目主页入口与版本号不在同一行')
+        // 3) 入口必须紧跟版本号：与版本号的间距应是一个行内间距（≤24px），而不是被推到行尾
+        const wrap = line.querySelector('.version-wrap')
+        if (!wrap) problems.push('版本行缺少 .version-wrap')
+        else {
+          const gap = b.left - wrap.getBoundingClientRect().right
+          if (gap > 24) problems.push('项目主页入口没有紧跟版本号（间距 ' + Math.round(gap) + 'px）')
+        }
+        // 4) 入口内部：图标与文字按墨迹中线对齐（文字 line-height:1，图标 display:block）
+        const icon = btn.querySelector('svg')
+        const label = btn.querySelector('.project-open-text')
+        if (!icon || !label) problems.push('入口缺少图标或文字')
+        else {
+          const ir = icon.getBoundingClientRect()
+          const tr = label.getBoundingClientRect()
+          const dIcon = (ir.top + ir.height / 2) - (tr.top + tr.height / 2)
+          if (Math.abs(dIcon) > 1.5) problems.push('入口图标与文字未对齐（中线偏差 ' + dIcon.toFixed(2) + 'px）')
+        }
+        return problems
+      })()`,
       teardown: `(async () => { const c = document.querySelector('.base-dialog-close'); if (c) c.click(); await new Promise(r=>setTimeout(r,500)); return 'ok' })()`
     },
     {
@@ -1898,9 +2008,12 @@ function buildWalker() {
         logTab.click()
         const item = await waitFor(() => document.querySelector('.commit-item'), 15000)
         if (!item) return 'no-commit-item'
-        // 全量运行时前面的截图步骤可能已经把首条提交展开过了：点击是 toggle，
+        // 展开/收起只走箭头（单击行=只选中，不展开）：先取箭头再判断是否已展开
+        const arrow = item.querySelector('.expand-icon')
+        if (!arrow) return 'no-expand-icon'
+        // 全量运行时前面的截图步骤可能已经把首条提交展开过了：箭头是 toggle，
         // 直接 click 反而会收起 → 只在未展开时才点
-        if (!document.querySelector('.commit-detail')) item.click()
+        if (!document.querySelector('.commit-detail')) arrow.click()
         await waitFor(() => document.querySelector('.commit-detail'), 10000)
         await sleep(400)
         // 切到文件树再切回

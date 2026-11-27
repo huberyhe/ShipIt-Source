@@ -8,6 +8,11 @@
  * 边界：这里只管**展示**（键位长什么样、属于哪一组）。真正的按键分发仍在 `App.vue` 的
  * `e.code` 判定里——显示与生效解耦，避免改文案时误动行为。
  */
+/**
+ * 分组只保留「能教用户发现功能」的几类：定位 / 上传 / 视图。
+ * 「选择」类（Ctrl/Shift 单击、Space、Ctrl+Space）是列表通用习惯，
+ * 写进说明页只会把真正的快捷键淡化（见 ShortcutsDialog 顶部注释）。
+ */
 export type ShortcutGroup = '定位' | '上传' | '视图'
 
 export interface ShortcutDef {
@@ -26,7 +31,7 @@ export const SHORTCUTS = {
   settings: { keys: ['Ctrl', ','], label: '设置', group: '定位' },
   closeProject: { keys: ['Ctrl', 'W'], label: '关闭项目窗口', group: '定位' },
   shortcutsHelp: { keys: ['F1'], label: '打开本页（快捷键说明）', group: '定位' },
-  uploadSelection: { keys: ['Ctrl', 'X'], label: '上传选中的全部文件', group: '上传' },
+  uploadSelection: { keys: ['Ctrl', 'X'], label: '上传选中的全部文件/提交', group: '上传' },
   uploadTo: { keys: ['Ctrl', 'Shift', 'X'], label: '选择服务器后再上传', group: '上传' },
   uploadFocusedRow: { keys: ['Alt', 'Enter'], label: '只上传焦点所在行（不含其它选中项）', group: '上传' },
   expandAll: { keys: ['Ctrl', 'Shift', '='], label: '全部展开（= 键；小键盘 + 同效）', group: '视图' },

@@ -118,7 +118,11 @@ function onSwitcherKeydown(event: KeyboardEvent): void {
 .view-switcher { display: flex; flex: 1; overflow: hidden; }
 /* 容器只是 Tab 中转：焦点立即交给当前视图按钮，不画外框 */
 .view-buttons:focus-visible { outline: none; }
-.view-buttons { display: flex; flex-direction: column; width: 68px; background: var(--bg4); border-right: 1px solid var(--border); flex-shrink: 0; padding: 4px; }
+.view-buttons { display: flex; flex-direction: column; width: 68px; background: var(--bg4); border-right: 1px solid var(--border); flex-shrink: 0; padding: 4px; min-height: 0; }
+/* 窗口矮（<560px）时标签跟着压：3×52=156 + 8 padding 在日志面板占 200 时会把容器撑爆 */
+@media (max-height: 560px) {
+  .view-btn { min-height: 44px; padding: 4px; }
+}
 .view-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 52px; padding: 8px 4px; background: transparent; color: var(--fg2); position: relative; border-radius: 0; }
 .view-btn:hover:not(.disabled) { background: var(--bg3); color: var(--fg); }
 .view-btn.active { background: var(--bg2); color: var(--fg3); border-left: 2px solid var(--accent); }

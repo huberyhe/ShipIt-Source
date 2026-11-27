@@ -93,6 +93,14 @@ function handleCancel() { deployStore.cancelDeploy() }
       <span class="project-line">项目：<strong>{{ projectName }}</strong></span>
       <span v-if="targetInfo" class="target-line" :title="targetInfo">传到：<strong>{{ targetInfo }}</strong></span>
       <span class="count-line">将上传 <strong>{{ uploadCount }}</strong> 个文件</span>
+      <!-- Git 日志多选上传：说明“来自几条提交 / 去重后多少 / 不是提交快照” -->
+      <template v-if="deployStore.confirmCommitSource">
+        <span class="summary-sep" aria-hidden="true">·</span>
+        <span class="commit-source" :title="'上传的是这些路径在当前工作区的内容，不是提交快照'">
+          来自 {{ deployStore.confirmCommitSource.commits }} 条提交 · 去重后
+          {{ deployStore.confirmCommitSource.files }} 个 · 内容取自当前工作区
+        </span>
+      </template>
       <!-- 跳过是「有数据才出现」的一次性呈现，不是交互中突然冒出来的元素 -->
       <template v-if="skippedCount > 0">
         <span class="summary-sep" aria-hidden="true">·</span>

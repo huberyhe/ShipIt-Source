@@ -403,7 +403,15 @@ function onLogListKeydown(event: KeyboardEvent): void {
 .log-count { color: var(--fg2); font-size: 11px; }
 /* 视觉由 IconButton 提供；.clear-btn 只负责贴右 */
 .clear-btn { margin-left: auto; }
+/*
+ * 高 200px 只在“够高”的窗口成立。窗口只有 480 高时，日志面板 + 顶栏 + 状态栏吃掉一半，
+ * 左侧三个视图标签（每个 52px）就装不下了——表现为标签溢出到不可滚动的容器外（隐形可点击带）。
+ * 窗口矮时让日志让位（导航优先）：面板封顶 120px，标签也压到 44px。
+ */
 .log-content { max-height: 200px; overflow-y: auto; background: var(--bg); padding: 4px 12px; user-select: text; }
+@media (max-height: 560px) {
+  .log-content { max-height: 120px; }
+}
 .log-entry { display: flex; align-items: center; gap: 4px; padding: 4px 0; font-size: 12px; color: var(--fg); border-bottom: 1px solid var(--bg3); cursor: pointer; }
 .log-entry:active { background: var(--bg3); }
 .log-entry:hover { background: var(--bg2); }
@@ -415,7 +423,8 @@ function onLogListKeydown(event: KeyboardEvent): void {
 .warn { color: var(--yellow-text); }
 /* 跳过：中性色。用红字会把「没匹配目录映射」误报成「传失败了」 */
 .skipped { color: var(--fg2); }
-.log-time { color: var(--fg2); }
+/* 时间是固定宽度的短串，永远不该折行（窄窗 + 日志面板出滚动条时曾被压成两行） */
+.log-time { color: var(--fg2); white-space: nowrap; flex: 0 0 auto; }
 .log-target { color: var(--blue); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 结果串是扫视的落点：失败用 --red-text（--red 在 --bg2 上只有 4.26:1，11px 不够） */
 .log-result { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

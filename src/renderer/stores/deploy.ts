@@ -156,6 +156,16 @@ export const useDeployStore = defineStore('deploy', () => {
   /** 被跳过的条目：数量与列表必须可见，不能因为「不参与上传」就从界面消失 */
 const confirmSkipped = ref<UploadPreviewSkip[]>([])
 const confirmTargetId = ref<string>('')
+/**
+ * 本次确认的来源摘要（仅 Git 日志多选上传时设置）：
+ * `来自 N 条提交 · 去重后 M 个文件`。
+ * 多选上传的语义（并集去重 + 取自当前工作区）在界面上本来完全不可见。
+ */
+const confirmCommitSource = ref<{ commits: number; files: number } | null>(null)
+
+function setConfirmCommitSource(source: { commits: number; files: number } | null): void {
+  confirmCommitSource.value = source
+}
 /** 预览时的源路径：执行时交给服务端重算（界面不再回传 localPath/remotePath） */
 const confirmSourceFiles = ref<string[]>([])
 /**
@@ -307,6 +317,7 @@ let confirmBatchSeq = 0
       showConfirm.value = false
       confirmFiles.value = []
       confirmSkipped.value = []
+      confirmCommitSource.value = null
       throw e
     } finally {
       // 仅最新请求结束时才清除“计算中”状态
@@ -322,6 +333,7 @@ let confirmBatchSeq = 0
     showConfirm.value = false
     confirmFiles.value = []
     confirmSkipped.value = []
+    confirmCommitSource.value = null
   }
 
   /**
@@ -640,6 +652,8 @@ let confirmBatchSeq = 0
     showConfirm,
     isPreviewing,
     confirmFiles,
+    confirmCommitSource,
+    setConfirmCommitSource,
     confirmSkipped,
     confirmTargetId,
     uploadTarget,

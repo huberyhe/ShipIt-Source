@@ -2,7 +2,7 @@
 import { toastError } from '../../utils/toast'
 import { reportError } from '../../utils/report-error'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { GitCommit, File, ChevronRight, ChevronDown, Wrench, RefreshCw } from 'lucide-vue-next'
+import { GitCommit, File, ChevronRight, ChevronDown, Wrench, RefreshCw, Server, FolderOpen } from 'lucide-vue-next'
 import { useGitStore } from '../../stores/git'
 import { useUiStore } from '../../stores/ui'
 import { useProjectStore } from '../../stores/project'
@@ -17,7 +17,12 @@ import StatusBadge from '../common/StatusBadge.vue'
 import { useDeployHotkeys } from '../../composables/useDeployHotkeys'
 import { useServerMenu } from '../../composables/useServerMenu'
 import { useContentKeyFallback } from '../../composables/useContentKeyFallback'
+import { reduceSelection, resolveSelectionMode, shouldCollapseOnSpace } from '../../utils/selection'
+import type { SelectionMode } from '../../utils/selection'
+import { pathKey } from '../../utils/reveal-path'
 import { isOnRow, leaveZoneBackward, tabIntoZoneControls } from '../../utils/focus-zone'
+import { shortcutLabel } from '../../utils/shortcuts'
+import type { ContextMenuItem } from '../../types/context-menu'
 import { useDeployStore } from '../../stores/deploy'
 import type { GitBranchInfo, GitCommitFile } from '../../../shared/types'
 
@@ -64,6 +69,30 @@ function onContentKeydown(event: KeyboardEvent): void {
     return
   }
   const key = event.key
+  // Ctrl+A / Esc：全选可见 / 清空（与另两个视图一致）
+  if ((key === 'a' || key === 'A') && (event.ctrlKey || event.metaKey)) {
+    const zone = event.currentTarget as HTMLElement
+    event.preventDefault()
+    setSelection(new Set(visibleHashes(zone)), selectionAnchor.value)
+    return
+  }
+  if (key === 'Escape') {
+    if (selectedHashes.value.size === 0) return
+    event.preventDefault()
+    clearCommitSelection()
+    return
+  }
+  if (key === 'Enter') {
+    const row = (event.target as HTMLElement).closest<HTMLElement>('.commit-item')
+    const hash = row?.dataset.hash
+    if (!hash) return
+    event.preventDefault()
+    // Alt+Enter = 只上传本行（与文件树/变更树一致）；Ctrl/⌘+Enter = 切换选中；普通 Enter = 展开/收起
+    if (event.altKey) void deployCommitFiles(undefined, hash)
+    else if (event.ctrlKey || event.metaKey) applySelection(hash, 'toggle')
+    else void toggleCommit(hash)
+    return
+  }
   if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== ' ' && key !== 'Spacebar') return
   const target = event.target as HTMLElement
   const zone = (target.closest('.log-view') ?? target) as HTMLElement
@@ -78,20 +107,31 @@ function onContentKeydown(event: KeyboardEvent): void {
     return
   }
   if (key === ' ' || key === 'Spacebar') {
-    // 空格 = 单击：选中当前提交并展开它的文件列表；已选中的再按一次 = 取消选中
+    /**
+     * 与文件树 / Git 变更**完全同一套**语义：
+     * - 空格 = 选中当前行（替换）；若它已经是唯一选中项，再按一→取消（避免“按了没反应”）；
+     * - Ctrl/⌘ + 空格 = 增加/切换选中（多选）。
+     * 方向键只移动焦点，不改变选区 —— 所以“上下切到另一行再空格”就是改选到那一行。
+     */
     const hash = current.dataset.hash ?? ''
-    if (hash && hash === selectedHash.value) {
-      // 取消选中时一并收起详情：否则行没有蓝底却仍展开着文件列表，状态自相矛盾
-      selectedHash.value = ''
-      collapseCommit(hash)
+    if (!hash) return
+    const withModifier = event.ctrlKey || event.metaKey
+    if (!withModifier && shouldCollapseOnSpace([...selectedHashes.value], hash)) {
+      clearCommitSelection()
       return
     }
-    void selectCommit(current)
+    applySelection(hash, withModifier ? 'toggle' : 'replace')
     return
   }
-  // 方向键只移动焦点，不改上传目标
+  // 方向键：通常只移焦点；按住 Shift 时同时扩展区间（锚点不变）
   const index = items.indexOf(current)
-  items[index + (key === 'ArrowDown' ? 1 : -1)]?.focus()
+  const next = items[index + (key === 'ArrowDown' ? 1 : -1)]
+  next?.focus()
+  if (event.shiftKey && next) {
+    const zoneNow = (event.currentTarget as HTMLElement) ?? null
+    const hash = next.dataset.hash ?? ''
+    if (zoneNow && hash) applySelection(hash, 'range', zoneNow)
+  }
 }
 const uiStore = useUiStore()
 const projectStore = useProjectStore()
@@ -291,9 +331,44 @@ async function loadMore() {
 let timer: ReturnType<typeof setInterval> | null = null
 
 // 服务器选择菜单（Ctrl+Shift+X 唤起，数字键或鼠标选择）
-const selectedHash = ref<string>('')
-/** Git 日志是单选：选中提交即为 1 项（发布给 uiStore，菜单栏据此判断可用性） */
-watch(selectedHash, (hash) => uiStore.setSelectionCount(hash ? 1 : 0), { immediate: true })
+/** 多选：提交哈希集合（必须替换引用才会触发 watch） */
+const selectedHashes = ref<Set<string>>(new Set())
+/** 区间选择的锚点（最近一次单选/切换的那条） */
+const selectionAnchor = ref<string | null>(null)
+watch(selectedHashes, (set) => uiStore.setSelectionCount(set.size), { immediate: true })
+
+function isCommitSelected(hash: string): boolean {
+  return selectedHashes.value.has(hash)
+}
+
+function setSelection(next: Set<string>, anchor?: string | null): void {
+  selectedHashes.value = next
+  if (anchor !== undefined) selectionAnchor.value = anchor
+}
+
+/** 可见提交的哈希（DOM 顺序 = 屏幕顺序，区间选择与 Ctrl+A 都靠它） */
+function visibleHashes(zone: HTMLElement | null | undefined): string[] {
+  if (!zone) return []
+  return Array.from(zone.querySelectorAll<HTMLElement>('.commit-item'))
+    .map((el) => el.dataset.hash ?? '')
+    .filter(Boolean)
+}
+
+/**
+ * 单击 / 空格 / Shift 区间：语义与锚点规则统一走 `utils/selection`（文件树、Git 变更树的同一份实现），
+ * 这里只负责把结果落成 Set，并给出「可见顺序」（DOM 顺序 = 屏幕顺序）。
+ */
+function applySelection(hash: string, mode: SelectionMode, zone?: HTMLElement | null): void {
+  const next = reduceSelection(
+    { paths: [...selectedHashes.value], anchor: selectionAnchor.value },
+    { path: hash, mode, order: mode === 'range' ? visibleHashes(zone) : undefined }
+  )
+  setSelection(new Set(next.paths), next.anchor)
+}
+
+function clearCommitSelection(): void {
+  setSelection(new Set(), null)
+}
 
 /**
  * 提交列表刷新后对齐状态（放在 ref 声明之后，避免 watch 回调踩到 TDZ）：
@@ -306,7 +381,9 @@ function syncSelectionWithLog(): void {
   commitFilesMap.value = Object.fromEntries(
     Object.entries(commitFilesMap.value).filter(([h]) => alive.has(h))
   )
-  if (selectedHash.value && !alive.has(selectedHash.value)) selectedHash.value = ''
+  const next = new Set([...selectedHashes.value].filter((h) => alive.has(h)))
+  if (next.size !== selectedHashes.value.size) selectedHashes.value = next
+  if (selectionAnchor.value && !alive.has(selectionAnchor.value)) selectionAnchor.value = null
 }
 
 watch(() => gitStore.commits, syncSelectionWithLog)
@@ -314,19 +391,12 @@ watch(() => gitStore.commits, syncSelectionWithLog)
 const selectedPos = ref<{ x: number; y: number } | null>(null)
 
 /**
- * 选中一条提交并加载它的文件列表。
- *
- * 日志页不支持多选：空格 = 鼠标单击，选中后自动展开文件列表，
- * 这样 Ctrl+X / Ctrl+Shift+X 上传的就是「当前这条提交」的文件。
+ * 行内“定位点”坐标：服务器菜单在鼠标/焦点附近弹出。
+ * 选中与展开已经解耦（单击只选，Enter/箭头展开），所以这里不再自动拉文件列表。
  */
-async function selectCommit(row: HTMLElement): Promise<void> {
-  const hash = row.dataset.hash
-  if (!hash) return
-  selectedHash.value = hash
+function rememberPos(row: HTMLElement): void {
   const rect = row.getBoundingClientRect()
   selectedPos.value = { x: rect.left + 24, y: rect.top + 12 }
-  // 只补展开当前这条，已展开的其它提交保持展开（与鼠标单击一致，且不改变上方高度）
-  if (!isExpanded(hash)) await loadCommitFiles(hash)
 }
 
 /** 展开某条提交并加载它的文件列表（失败不静默：不展开 + 提示） */
@@ -351,16 +421,63 @@ function collapseCommit(hash: string): void {
   expandedCommits.value = expandedCommits.value.filter((h) => h !== hash)
 }
 
-function onCommitClick(hash: string, e: MouseEvent) {
-  selectedHash.value = hash
+/**
+ * 单击 = 选中（与文件树/Git 变更同一套多选语义）：
+ * - 无修饰：单选替换
+ * - Ctrl/Cmd：切换
+ * - Shift：区间（锚点到当前）
+ * 展开**不再**由单击触发（多选时会不断拉长列表）——走展开箭头或 Enter。
+ */
+/**
+ * 行右键菜单：多选后**鼠路用户必须有上传入口**（之前只能 Ctrl+X，选中三条后无路可走）。
+ * 与其它两个视图一致：右键项作用于整个选区，未选中时先让它成为唯一选中。
+ */
+const rowMenu = ref<{ x: number; y: number; hash: string; items: ContextMenuItem[] } | null>(null)
+
+function onCommitContextMenu(hash: string, e: MouseEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+  if (!isCommitSelected(hash)) applySelection(hash, 'replace')
   selectedPos.value = { x: e.clientX, y: e.clientY }
-  toggleCommit(hash)
+  const items: ContextMenuItem[] = [
+    {
+      label: '上传所选',
+      icon: Wrench,
+      shortcut: shortcutLabel('uploadSelection'),
+      action: () => void deployCommitFiles()
+    },
+    {
+      label: '上传到',
+      icon: Server,
+      shortcut: shortcutLabel('uploadTo'),
+      action: () => openServerMenu(e.clientX, e.clientY)
+    },
+    { label: 'separator' },
+    {
+      label: isExpanded(hash) ? '收起该提交' : '展开该提交',
+      icon: FolderOpen,
+      action: () => void toggleCommit(hash)
+    }
+  ]
+  rowMenu.value = { x: e.clientX, y: e.clientY, hash, items }
+}
+
+/** 点展开箭头后把焦点还给行：否则焦点卡在 button 上，方向键/空格全失效 */
+function onToggleClick(hash: string, e: MouseEvent): void {
+  void toggleCommit(hash)
+  ;(e.currentTarget as HTMLElement | null)?.closest<HTMLElement>('.commit-item')?.focus()
+}
+
+function onCommitClick(hash: string, e: MouseEvent) {
+  selectedPos.value = { x: e.clientX, y: e.clientY }
+  const zone = (e.currentTarget as HTMLElement | null)?.closest<HTMLElement>('.log-view') ?? zoneEl.value
+  applySelection(hash, resolveSelectionMode(e), zone)
 }
 
 const { serverMenu, openServerMenu, closeServerMenu } = useServerMenu((targetId) => deployCommitFiles(targetId))
 
 useDeployHotkeys(
-  () => !!selectedHash.value,
+  () => selectedHashes.value.size > 0,
   () => !!serverMenu.value,
   () => deployCommitFiles(),
   () => {
@@ -421,31 +538,72 @@ function deletedCount(hash: string): number {
   return filesOf(hash).filter((f) => f.status === 'D').length
 }
 
-/** 单选：只在选了一条提交时显示（无选区不显示“已选 0 条”，避免噪音与抖动） */
-const selectionText = computed(() => (selectedHash.value ? '已选 1 条提交' : ''))
+/** 选区文案：无选区不显示“已选 0 条”（避免噪音与抖动） */
+const selectionText = computed(() => {
+  const n = selectedHashes.value.size
+  return n > 0 ? `已选 ${n} 条提交` : ''
+})
 
-async function deployCommitFiles(targetId?: string) {
+/**
+ * 上传所选提交的文件（**并集去重**）。
+ *
+ * 多个提交常改同一批文件：不去重就会重复上传同一路径（白花时间，且远端日志像被刷屏）。
+ * `D`（已删除）没有本地内容，不参与上传。
+ */
+/**
+ * @param onlyHash 只传这一条提交（详情里的「全部上传」按钮用）。
+ *   不传时才是“上传当前选区” —— 两者不能混：点某条提交的按钮却上传所有选中提交，
+ *   会超出用户在这一行的预期（红线：动作范围小于等于用户的显式指向）。
+ */
+async function deployCommitFiles(targetId?: string, onlyHash?: string) {
   const dir = projectStore.projectPath
-  const hash = selectedHash.value
-  if (!dir || !hash) return
-  // 上传目标始终是「已选中的那条提交」：缓存里没有就现取，不依赖其它提交的展开状态
-  let files = filesOf(hash)
-  if (files.length === 0) {
-    try {
-      files = await window.deployApi.getCommitFiles(dir, hash)
-    } catch (error: any) {
-      reportError('读取提交文件列表失败', error)
-      return
+  const hashes = onlyHash ? [onlyHash] : [...selectedHashes.value]
+  if (!dir || hashes.length === 0) return
+
+  // 先把每条提交的文件集拿到手：「任一选中提交删除了某个路径」时，这条路径不应被
+  // 另一条提交的 M 重新加回上传清单（工作区里它可能已不存在，预览只会报 missing）。
+  const filesByHash = new Map<string, Array<{ path: string; status: string }>>()
+  const deletedKeys = new Set<string>()
+  for (const hash of hashes) {
+    let files = filesOf(hash)
+    if (files.length === 0) {
+      try {
+        files = await window.deployApi.getCommitFiles(dir, hash)
+      } catch (error: any) {
+        reportError('读取提交文件列表失败', error)
+        continue
+      }
+    }
+    filesByHash.set(hash, files)
+    for (const file of files) {
+      if (file.status === 'D') deletedKeys.add(pathKey(`${dir}/${file.path}`))
     }
   }
-  const allPaths = files
-    .filter(f => f.status !== 'D')
-    .map(f => dir.replace(/\\/g, '/') + '/' + f.path)
+
+  const seen = new Set<string>()
+  const allPaths: string[] = []
+  for (const hash of hashes) {
+    const files = filesByHash.get(hash) ?? []
+    for (const file of files) {
+      if (file.status === 'D') continue
+      // 去重键：**Windows 才忽略大小写**（POSIX 上仅大小写不同的两个文件是不同文件，
+      // 无条件 toLowerCase 会把它们当成重复而漏传）
+      const key = pathKey(`${dir}/${file.path}`)
+      if (deletedKeys.has(key)) continue
+      if (seen.has(key)) continue
+      seen.add(key)
+      allPaths.push(dir.replace(/\\/g, '/') + '/' + file.path.replace(/\\/g, '/'))
+    }
+  }
+
   if (allPaths.length === 0) {
-    toastError('该提交没有可上传的文件变更')
+    toastError(hashes.length > 1 ? '所选提交没有可上传的文件变更' : '该提交没有可上传的文件变更')
     return
   }
+  // 确认弹窗要能回答“这些文件从哪来”（多选后尤其需要）
+  deployStore.setConfirmCommitSource({ commits: hashes.length, files: allPaths.length })
   try { await deployStore.previewDeploy(allPaths, dir, targetId) } catch (e: any) {
+    deployStore.setConfirmCommitSource(null)
     reportError('上传失败', e)
   }
 }
@@ -461,7 +619,11 @@ async function deployCommitFiles(targetId?: string) {
         <!-- 刷新时间：回答"这批提交是什么时候的"；失败刷新不会把旧列表标成刚刚 -->
         <RefreshStamp :at="gitStore.logUpdatedAt" :hint="refreshHint" />
         <!-- 单选结果占"剩余宽度"并右对齐：出现/消失不移动左侧计数与右侧按钮 -->
-        <span class="selection-meta" :title="selectionText ? 'Ctrl+X / 右键「快速上传」上传的是这条提交的文件' : ''">{{ selectionText }}</span>
+        <!-- 多选提示：告诉用户“这些提交的文件会并集去重后上传”（鼠标与键盘都能多选） -->
+        <span
+          class="selection-meta"
+          :title="selectionText ? 'Ctrl+X 上传所选提交的文件（同一路径只传一次）；Ctrl / Shift 可多选' : ''"
+        >{{ selectionText }}</span>
       </template>
       <template #actions>
         <IconButton class="refresh-btn" size="sm" tabindex="-1" label="刷新提交历史" title="刷新" @click="refresh">
@@ -488,7 +650,7 @@ async function deployCommitFiles(targetId?: string) {
     </div>
     <div class="log-list">
       <!-- role="tree"：只包提交行（加载中/空态/加载更多留在树外，不当成 treeitem） -->
-      <div class="commit-list" role="tree" aria-label="提交历史">
+      <div class="commit-list" role="tree" aria-label="提交历史" aria-multiselectable="true">
         <!-- role="none"：这层只是 v-for 容器，包着 treeitem + group；从无障碍树里摘掉它，
              让两行级语义直属于上面的 tree -->
         <div v-for="commit in gitStore.commits" :key="commit.hash" role="none">
@@ -497,14 +659,26 @@ async function deployCommitFiles(targetId?: string) {
             tabindex="-1"
             role="treeitem"
             :data-hash="commit.hash"
-            :aria-selected="selectedHash === commit.hash"
+            :aria-selected="isCommitSelected(commit.hash)"
             :aria-expanded="isExpanded(commit.hash)"
-            :class="{ expanded: isExpanded(commit.hash), selected: selectedHash === commit.hash }"
+            :class="{ expanded: isExpanded(commit.hash), selected: isCommitSelected(commit.hash) }"
             @click="onCommitClick(commit.hash, $event)"
+            @dblclick="toggleCommit(commit.hash)"
+            @contextmenu="onCommitContextMenu(commit.hash, $event)"
           >
-            <span class="expand-icon">
+            <!-- 展开只走这里（或 Enter）：单击行只选不展开，否则多选时列表会不断拉长。
+                 用真正的 <button aria-expanded>：与文件树的展开箭头同一语义与无障碍表现。 -->
+            <button
+              class="expand-icon"
+              type="button"
+              :aria-label="isExpanded(commit.hash) ? '收起该提交的文件' : '展开该提交的文件'"
+              :aria-expanded="isExpanded(commit.hash)"
+              :title="isExpanded(commit.hash) ? '收起该提交的文件（Enter）' : '展开该提交的文件（Enter）'"
+              tabindex="-1"
+              @click.stop="onToggleClick(commit.hash, $event)"
+            >
               <component :is="isExpanded(commit.hash) ? ChevronDown : ChevronRight" :size="14" />
-            </span>
+            </button>
             <GitCommit :size="14" class="commit-icon" />
             <div class="commit-main">
               <div class="commit-top">
@@ -528,7 +702,7 @@ async function deployCommitFiles(targetId?: string) {
                   class="deploy-commit-btn"
                   tabindex="-1"
                   :title="UPLOAD_SCOPE_HINT"
-                  @click.stop="deployCommitFiles()"
+                  @click.stop="deployCommitFiles(undefined, commit.hash)"
                 >
                   <Wrench :size="12" /> 全部上传
                 </button>
@@ -578,6 +752,14 @@ async function deployCommitFiles(targetId?: string) {
       </div>
     </div>
 
+    <!-- 提交行右键菜单：多选后**鼠标用户的上传入口**（只写不渲染等于没有） -->
+    <ContextMenu
+      v-if="rowMenu"
+      :x="rowMenu.x"
+      :y="rowMenu.y"
+      :items="rowMenu.items"
+      @close="rowMenu = null"
+    />
     <ServerTargetMenu :menu="serverMenu" @close="closeServerMenu" />
   </div>
 </template>
@@ -617,17 +799,23 @@ async function deployCommitFiles(targetId?: string) {
 /* 选中 = 蓝色底色；焦点 = 上下边框（可与选中叠加） */
 .commit-item.selected { background: var(--row-selected-bg); color: var(--row-selected-fg); }
 /* 选中提交悬停不改底色（同 TreeRow：亮色会掉对比度） */
-/* 焦点 = 上下边框 + 无底色；已选中的行靠蓝底表达，不再叠边框
-   （用 :focus：提交行是 tabindex=-1，只能由键盘/代码聚焦） */
+/*
+ * 焦点：左侧 2px 强调竖条 + 上下 1px 内边。
+ * 原来只有上下 1px：挨着表头/分隔线时读起来像“边框”而不是“当前行”，
+ * 两行连选时更分不出哪一行是焦点（评审实测就是这个现象）。
+ */
 .commit-item:focus {
   outline: none;
-  box-shadow: inset 0 1px 0 var(--fg2), inset 0 -1px 0 var(--fg2);
+  box-shadow: inset 2px 0 0 var(--accent-text), inset 0 1px 0 var(--fg2), inset 0 -1px 0 var(--fg2);
 }
 /* 选中行也保留焦点提示（与列表行一致）：边用当前行文字色，在实色底上可见 */
 .commit-item.selected:focus {
-  box-shadow: inset 0 1px 0 var(--row-selected-fg), inset 0 -1px 0 var(--row-selected-fg);
+  box-shadow: inset 2px 0 0 var(--row-selected-fg), inset 0 1px 0 var(--row-selected-fg), inset 0 -1px 0 var(--row-selected-fg);
 }
-.expand-icon { width: 14px; height: 14px; display: flex; align-items: center; color: var(--fg2); flex-shrink: 0; margin: 4px; }
+/* 展开箭头现在是可点控件（单击行的展开已剥离到这里）：命中区必须≥20×20，
+   与文件树的 .ftn-expand 保持同一尺寸语言 */
+.expand-icon { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; color: var(--fg2); flex-shrink: 0; margin: 0; cursor: pointer; border-radius: 4px; background: transparent; border: none; padding: 0; }
+.expand-icon:hover { color: var(--fg); }
 .commit-icon { margin: 4px; color: var(--fg2); flex-shrink: 0; }
 .commit-main { flex: 1; min-width: 0; }
 .commit-top { margin: 4px; }
