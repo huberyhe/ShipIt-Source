@@ -32,7 +32,9 @@ export default defineConfig({
     // 进程级用例 fork dist-server/index.js：缺失或过期时先构建（见脚本内说明）
     globalSetup: './scripts/vitest-global-setup.ts',
     pool: 'forks',
-    include: ['src/**/*.{spec,test}.ts', 'scripts/**/*.spec.ts'],
+    // `scripts/**/*.spec.mjs`：仓库脚本是纯 JS（无构建步骤），测试同语言写，
+    // 不为了一纸类型声明给发布门禁脚本再加一层构建
+    include: ['src/**/*.{spec,test}.ts', 'scripts/**/*.spec.{ts,mjs}'],
     exclude: ['node_modules/**', 'dist/**', 'dist-electron/**', 'release/**'],
     testTimeout: 30_000,
     hookTimeout: 30_000,

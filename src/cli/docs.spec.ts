@@ -13,6 +13,8 @@ import { mcpToolNames } from './mcp-tools'
 const ROOT = join(__dirname, '..', '..')
 const doc = readFileSync(join(ROOT, 'docs', 'CLI-README.md'), 'utf-8')
 const readme = readFileSync(join(ROOT, 'README.md'), 'utf-8')
+// 指令正文写在 AGENTS.md（跨 agent 事实标准）；CLAUDE.md 只是 @AGENTS.md 导入壳
+const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf-8')
 const claude = readFileSync(join(ROOT, 'CLAUDE.md'), 'utf-8')
 
 describe('使用文档（DFX-DEP-005）', () => {
@@ -116,9 +118,13 @@ describe('使用文档（DFX-DEP-005）', () => {
     expect(readme).toContain('@huberyhe/shipit-mcp')
   })
 
-  it('CLAUDE.md 记录 CLI / 服务端约定（执行位置、契约来源、发布）', () => {
-    expect(claude).toContain('## CLI / MCP 与服务端约定')
-    expect(claude).toContain('src/main/services/server-handlers.ts')
-    expect(claude).toContain('npm run publish:cli')
+  it('AGENTS.md 记录 CLI / 服务端约定（执行位置、契约来源、发布）', () => {
+    expect(agents).toContain('## CLI / MCP 与服务端约定')
+    expect(agents).toContain('src/main/services/server-handlers.ts')
+    expect(agents).toContain('npm run publish:cli')
+  })
+
+  it('CLAUDE.md 仅是 @AGENTS.md 导入壳（防止约束正文分叉）', () => {
+    expect(claude).toContain('@AGENTS.md')
   })
 })

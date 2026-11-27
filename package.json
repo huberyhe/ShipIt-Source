@@ -19,7 +19,10 @@
     "electron:dev": "npm run build:server && cross-env NODE_ENV=development vite",
     "electron:build": "node scripts/build.js",
     "build:cli": "node scripts/build-cli.js",
-    "publish:cli": "npm run build:cli && npm publish ./dist-cli --access public",
+    "check:versions": "node scripts/check-versions.mjs",
+    "verify": "npm run check:versions -- --scope=publish && npx tsc --noEmit && npm run build:cli && npm run build && npm test",
+    "release:local": "npm run check:versions && npm run electron:build",
+    "publish:cli": "npm run check:versions && npm run build:cli && npm publish ./dist-cli --access public",
     "gen:icon": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gen-icon.ps1 && node scripts/build-ico.cjs",
     "electron:dev:legacy": "concurrently \"vite\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
     "audit:ui": "node --experimental-websocket scripts/ui-audit.mjs"

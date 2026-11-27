@@ -1,18 +1,26 @@
 name: Build and Release
 
+# 额度纪律（发布门禁 2）：GitHub Actions 额度有限，这里**不留任何自动触发**。
+# - push / PR / 打 tag 都不会拉起任何 job；tag 推送曾经自动打包发版（Windows runner 按 2× 计费）。
+# - 默认发布路径是**本地打包后手工上传**：`npm run release:local` 产出 exe 与 npm 包，
+#   再用 `npm publish ./dist-cli` / 上传 Release 资产（两者都需当轮授权）。
+# - 需要 CI 时：Actions → Run workflow，按下面三个开关挑要跑的部分。
+# - 想恢复 PR 门禁：把 `pull_request:` 加回 `on:`（ubuntu 1× 计费）；恢复前先想清楚额度。
 on:
-  # 日常 push / PR 跑快线：仓库此前只在打 tag 时才验证，回归只能等到发版才暴露
-  # （例如 SFC 级错误 `duplicate defineExpose()`：type-check 不报、只有 vite build 才失败）。
-  push:
-    tags:
-      - 'v*'
-    # 只在 main 上跑：此前是 '**'，任何开发分支的每次 push 都会拉起
-    # checks(ubuntu) + ui-audit(Windows 2×)，额度很快被烧光。功能分支靠 PR 触发。
-    branches:
-      - 'main'
-  pull_request:
-  # 手动触发（用于单独跑界面检查）
   workflow_dispatch:
+    inputs:
+      run_checks:
+        description: '快线：类型检查 + 单测 + 构建（ubuntu 1×）'
+        type: boolean
+        default: true
+      run_ui_audit:
+        description: '界面审计（Windows 2×，启动真实 Electron）'
+        type: boolean
+        default: false
+      run_build:
+        description: '打安装包并上传 Release / 发 npm（必须选 v* tag；高额度）'
+        type: boolean
+        default: false
 
 # 同一分支的新 push 取消旧 run：避免“连推 5 次 = 跑 5 轮”的白白消耗
 concurrency:
@@ -22,6 +30,7 @@ concurrency:
 jobs:
   # 快线：类型检查 + 单测 + 构建（不打包、不发版）
   checks:
+    if: inputs.run_checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -35,6 +44,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # 发布门禁 1：版本号必须处处一致（这里只查产物侧，文档版本跟随已发布版本，
+      # 本地 bump 后未发版期间文档“落后”是正常的，所以全量校验放在本地发布命令里）
+      - name: Version consistency (publish surfaces)
+        run: npm run check:versions -- --scope=publish
 
       - name: Type check (vue-tsc)
         run: npm run type-check
@@ -59,7 +73,7 @@ jobs:
     # 只在主分支 push / tag / 手动触发时跑：它要启动真实 Electron（有环境抖动风险），
     # 不适合阻断每个 PR；PR 走上面的 checks 快线。手动：Actions → Run workflow。
     # 只有 main push / tag / 手动 才跑：Windows runner 按 2× 计费，不应该每次分支 push 都拉起
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: inputs.run_ui_audit
     runs-on: windows-latest
     steps:
       - name: Checkout code
@@ -99,8 +113,9 @@ jobs:
           if-no-files-found: warn
 
   build:
-    # 只由 tag 触发：分支 push 不能去打包/发版（否则每次提交都会尝试创建 Release）
-    if: startsWith(github.ref, 'refs/tags/v')
+    # 只在手动勾选 run_build 时跑，且必须发生在 tag 上（见下方断言）：
+    # 分支上手动跑只会白烧额度，不会上传任何资产
+    if: inputs.run_build
     permissions:
       contents: write
     strategy:
@@ -120,6 +135,14 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Assert dispatched on a release tag
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::run_build 必须在 tag 上触发（Actions → Run workflow → 选择 v* 标签）"
+            exit 1
+          fi
 
       - name: Sync version from git tag
         shell: bash

@@ -185,6 +185,7 @@ build/                  # 应用图标（icon.png 源图 / icon.ico）
 
 ## 打包注意事项
 
+- **发布不走 CI**：GitHub Actions 默认不触发（额度有限，`.github/workflows/build.yml` 只剩手动 `workflow_dispatch`），发布在本地完成 —— `npm run check:versions`（版本门禁）→ `npm run release:local`（出 exe 与 `dist-cli/`）→ 手工上传 Release / `npm run publish:cli`。推之前用 `npm run verify` 代替原来的 CI 快线。
 - **Windows 符号链接权限**：winCodeSign 解压内含符号链接，普通权限下会失败。已通过 `win.signAndEditExecutable=false` 跳过其下载，并由 `scripts/after-pack.js`（`afterPack` 钩子）调用项目内 `scripts/vendor/rcedit.exe` 手动给 exe 设置图标与版本信息。
 - **国内网络**：`electron:build` 脚本已内置 `ELECTRON_BUILDER_BINARIES_MIRROR`（npmmirror）下载 nsis 等构建工具。
 - **换图标**：替换 `build/icon.png` → `npm run gen:icon` 重新生成 `icon.ico`，重新打包即可（`afterPack` 自动应用）。
@@ -197,6 +198,7 @@ build/                  # 应用图标（icon.png 源图 / icon.ico）
 
 ### 1.3.2
 
+- **Git 日志支持多选上传**：`Ctrl/⌘+单击` 切换、`Shift+单击` 区间、`Space` 切换当前行、`Ctrl+A` 全选、`Esc` 清空；`Ctrl+X` 上传**所选提交的文件并集（同一路径只传一次）**。单击行只选中、不展开（展开走箭头或 `Enter`）。
 - **Git 变更视图新增右键动作**（与文件树同一套菜单，但按视图裁剪）：查看差异 / 复制相对路径 / 复制绝对路径 / 在文件树中定位 / 在资源管理器中显示。同一视图内各行菜单结构固定，本行不支持的动作**置灰**（禁用光标 + 半透明 + `title` 说明原因）而不是隐藏。
 - **双击文件看差异**：Git 变更里双击文件打开差异预览；**已删除文件也能看**（`git diff HEAD` 会给出被删内容），且不会跳转视图。
 - **定位到文件树改准**：先解析后跳转 —— 只有**精确命中**才切视图并滚动/高亮（虚线描边，**不改上传选区**）；未命中、只命中前缀、已删除文件一律留在原视图并提示「无法在文件树中定位，文件不存在」。
