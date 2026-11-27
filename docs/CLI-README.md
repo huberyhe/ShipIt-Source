@@ -14,12 +14,12 @@
 
 | 形态 | 获取方式 | 说明 |
 | --- | --- | --- |
-| 随安装包 | 安装 ShipIt 后位于 `<安装目录>/cli/index.js`（与 ShipIt.exe 同级） | 用 Node 20+ 运行：`node "<安装目录>/resources/cli/index.js" <命令>`（产物自包含，不需要额外安装依赖） |
+| 随安装包 | 安装 ShipIt 后位于 `<安装目录>/cli/index.js`（与 ShipIt.exe 同级） | 用 Node 20+ 运行：`node "<安装目录>/cli/index.js" <命令>`（产物自包含，不需要额外安装依赖） |
 | npx | `npx @huberyhe/shipit-mcp <命令>` | npm 包只含构建产物，版本与桌面版一致 |
 
 前置条件：
 
-1. 桌面版 ShipIt **正在运行**，且在「设置 → 本地服务管理」中**已开启服务**（默认关闭）。
+1. 桌面版 ShipIt **正在运行**，且在「设置 → 本地服务」中**已开启服务**（默认关闭）。
 2. CLI / MCP 版本与桌面版一致（前后端协议版本必须相同，不一致会返回 `PROTOCOL_MISMATCH`）。
 
 ### 1.1 在本仓库里手工试跑（开发期最省事的方式）
@@ -47,7 +47,15 @@ node dist-cli/index.js task <任务ID>
    node "D:\ExtWorkspace\git_gui\dist-cli\index.js" %*
    ```
 
-## 2. 服务端设置（桌面版「设置 → 本地服务管理」，独立入口）
+### 1.2 术语与命名
+
+| 术语 | 含义 |
+| --- | --- |
+| 接入形态 | npx（`npx @huberyhe/shipit-mcp`）、本机安装（`node <安装目录>/cli/index.js`）、命令行（同一入口执行状态查询） |
+| 来源 | 任务由谁发起：桌面、CLI、MCP；在日志与任务记录中标注 |
+| 项目根 | `plan` / `deploy` / `git` 必填的项目目录，CLI/MCP 不接受隐式项目 |
+
+## 2. 服务端设置（桌面版「设置 → 本地服务」，独立入口）
 
 | 设置项 | 默认 | 说明 |
 | --- | --- | --- |

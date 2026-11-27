@@ -198,9 +198,9 @@ node --experimental-websocket scripts/ui-audit.mjs \
   | `dist-cli/package.json` | `npm run build:cli` 从根清单生成，不要手改 |
   | `README.md` 的「版本」章节 | 「当前 `X`」由发版人同步 |
   | `docs/CLI-README.md` | 「当前发布版本：**X**」 |
-  | `docs/RELEASE-README.md` | 版本徽章 `version-X-blue` |
+  | `docs/RELEASE-README.md` | 版本徽章 `version-X-blue`（改成动态徽章 `shields.io/github/v/release/...` 则自动跳过同步） |
   | npm `latest` | 发布结果 |
-  | GitHub Release tag（`huberyhe/ShipIt-Source`、`huberyhe/ShipIt`） | 与版本号同名 |
+  | GitHub Release tag（仅 `huberyhe/ShipIt` 公开仓） | 与版本号同名；**源码仓只打 tag，不建 Release** |
   | 安装包文件名 | `ShipIt-v<版本>-build<号>-x64.exe` |
 
 - 门禁本体：`scripts/check-versions.mjs`（离线、确定性）。`npm run check:versions` 全量校验；`--scope=publish` 只查产物侧（可随时跑）；`--fix` 按 `package.json` 就地改写版本字面量（只动版本值，不重排文件；`dist-cli` 是产物，重新构建即可）。
@@ -216,8 +216,9 @@ node --experimental-websocket scripts/ui-audit.mjs \
   | --- | --- | --- |
   | 1. 版本门禁 | `npm run check:versions` | 必须绿；漂移先 `--fix` 再人工核对 |
   | 2. 本地打包 | `npm run release:local` | = 门禁 + `electron:build`；产出 `release/ShipIt-v<版本>-build<号>-x64.exe` 与 `dist-cli/` |
-  | 3. 上传 exe | `gh release upload <tag> release/*.exe`（或网页） | 两个仓库都要传 |
-  | 4. 发 npm 包 | `npm run publish:cli` | 内部先跑门禁 + `build:cli`，再 `npm publish ./dist-cli` |
+  | 3. 上传 exe | `gh release upload <tag> release/*.exe`（或网页） | **只传公开仓 `huberyhe/ShipIt`**；源码仓只打 tag，不建 Release |
+  | 4. 同步公开仓文档 | 用 `docs/RELEASE-README.md` 覆盖公开仓 `README.md`，并同步 `screenshots/*.png` | 公开仓 README 是**手工副本**，不自动跟随：漏了这一步就会停在旧版本（1.3.0 停过一次） |
+  | 5. 发 npm 包 | `npm run publish:cli` | 内部先跑门禁 + `build:cli`，再 `npm publish ./dist-cli` |
 
 - 第 3、4 步属于**对外发布**，同样要先拿当轮授权；第 2 步只产本地文件。
 - 需要 CI 时：Actions → Run workflow。`run_checks` 默认开；`run_ui_audit` / `run_build` 默认关，且 `run_build` **必须选 `v*` tag** 才会真的打包上传（分支上跑会直接失败）。
@@ -311,10 +312,11 @@ DevTools：**默认不自动打开**（多窗口下每窗一个面板太吵）�
 ## 构建与发布
 
 - **GitHub Actions（默认关闭）**：`.github/workflows/build.yml` 只有 `workflow_dispatch`，push / PR / tag 都不自动跑（额度纪律，见《发布纪律》门禁 2）；手动跑时可分开勾选 checks / ui-audit / build。
-- **默认发布 = 本地打包 + 手工上传**：`npm run release:local` 出 exe 与 `dist-cli/`；`npm publish ./dist-cli` 发 npm 包；exe 手工传到两个仓库的 Release。
+- **默认发布 = 本地打包 + 手工上传**：`npm run release:local` 出 exe 与 `dist-cli/`；`npm publish ./dist-cli` 发 npm 包；exe 传**公开仓**的 Release。
 - **双仓库模式**：
-  - `ShipIt-Source`（私有）：源码仓库。
-  - `ShipIt`（公开）：发布仓库，仅含 README + 截图 + Release 安装包。
+  - `ShipIt-Source`（私有）：源码仓库，**只打 tag、不建 Release**。
+  - `ShipIt`（公开）：发布仓库，仅含 README + 截图 + Release 安装包；README 由 `docs/RELEASE-README.md` 手工拷贝，
+    **每次发版必须同步一次**（版本徽章已改成动态徽章，跟随 GitHub Release，不会再停在旧版本）。
 - **本地打包**：`scripts/build.js` 生成时间戳 BUILD_NUMBER（YYYYMMDDHHmm），输出 `release/ShipIt-v*-build*-x64.exe`；`npm run electron:build` 直接可用，`npm run release:local` 会先跑版本门禁。
 - **动作分发**：`electron-builder --publish never` 是硬要求——带 `BUILD_NUMBER` 时 electron-builder 会把它当成 CI 标识并尝试发布 Release（缺 `GH_TOKEN` 时报错，包虽已生成但退出码 1）。
 - **环境变量**：`ELECTRON_BUILDER_BINARIES_MIRROR`（国内镜像）、`BUILD_NUMBER`（构建号）。

@@ -2,7 +2,7 @@
 
 面向开发者的文件发布工具 —— 将本地文件通过 SFTP/FTP/FTPS/FTPES/本地目录一键上传到多台服务器，集成 Git 变更与提交历史查看。
 
-![版本](https://img.shields.io/badge/version-1.3.2-blue)
+![版本](https://img.shields.io/github/v/release/huberyhe/ShipIt?label=version&sort=semver)
 ![平台](https://img.shields.io/badge/platform-Windows%2010+-green)
 
 ## 功能特性
@@ -87,7 +87,7 @@ npx -y @huberyhe/shipit-mcp deploy --project . --target my_dev --wait
 ```
 
 - **协议版本：`1`** —— CLI/MCP 与桌面版必须一致，不一致会返回 `PROTOCOL_MISMATCH`（升级其中一方即可）
-- 前置：桌面版「设置 → 本地服务管理」开启服务（默认关闭）
+- 前置：桌面版「设置 → 本地服务」开启服务（默认关闭）
 - MCP：宿主里以 `npx -y @huberyhe/shipit-mcp mcp` 启动，暴露 9 个工具
 - 跨机器：开启「允许来自局域网的连接」，用导出的**连接串** `--connect '<JSON>'` 指定远端
 - 详见 <https://www.npmjs.com/package/@huberyhe/shipit-mcp>

@@ -79,6 +79,9 @@ export const SURFACES = [
     file: 'docs/RELEASE-README.md',
     scope: 'all',
     text: /badge\/version-(.+?)-blue/,
+    // 动态徽章（跟随 GitHub Release）不存版本字面量，自然无需同步：
+    // 写死版本号的徽章会漂，换成动态的反而更省心，不要把它判成“漏了”
+    dynamic: /img\.shields\.io\/github\/v\/release\//,
     fixable: true
   }
 ]
@@ -109,7 +112,12 @@ function inspectJson(surface, root) {
 function inspectText(surface, root) {
   const text = readFileSync(join(root, surface.file), 'utf-8')
   const match = surface.text.exec(text)
-  if (!match) return { found: null, note: '没找到版本声明' }
+  if (!match) {
+    if (surface.dynamic && surface.dynamic.test(text)) {
+      return { skipped: true, note: '动态徽章，无需同步' }
+    }
+    return { found: null, note: '没找到版本声明' }
+  }
   return { found: match[1], line: lineOf(text, match.index) }
 }
 
@@ -148,6 +156,10 @@ export function checkVersions({ root = DEFAULT_ROOT, scope = 'all' } = {}) {
     }
 
     const result = surface.json ? inspectJson(surface, root) : inspectText(surface, root)
+    if (result.skipped) {
+      rows.push({ ...base, ...result, ok: true, skipped: true })
+      continue
+    }
     rows.push({
       ...base,
       ...result,

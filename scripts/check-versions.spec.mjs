@@ -71,6 +71,19 @@ describe('check-versions（发布门禁 1）', () => {
     expect(report).toContain('发布前必须全部对齐')
   })
 
+  it('版本徽章改成动态 shields 徽章时不算漂移（不存版本字面量，无需同步）', () => {
+    const files = consistent()
+    files['docs/RELEASE-README.md'] =
+      '# ShipIt\n\n![版本](https://img.shields.io/github/v/release/huberyhe/ShipIt?label=version&sort=semver)\n'
+    const result = checkVersions({ root: fixture(files) })
+
+    expect(result.ok).toBe(true)
+    expect(result.rows.find((row) => row.id === 'docs.release')).toMatchObject({
+      skipped: true,
+      ok: true
+    })
+  })
+
   it('锁定文件漂移会被抓到（npm version 未同步的典型场景）', () => {
     const files = consistent()
     files['package-lock.json'] = JSON.stringify(
